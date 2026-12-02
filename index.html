@@ -99,6 +99,7 @@
   #rsCfg h4 { margin:10px 0 4px; font-size:12px; color:var(--muted); font-weight:600; }
   #rsCfg label { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:3px 0; }
   #rsCfg input.num { width:64px; }
+  #rsCfg input[type=color] { width:44px; height:26px; padding:1px 2px; cursor:pointer; }
   #rsCfg input[type=checkbox] { width:18px; height:18px; }
   @media (max-width:640px) {
     header { gap:6px 8px; padding:6px 8px; }
@@ -145,7 +146,7 @@
 </header>
 <div id="favBar"></div>
 <div id="wrap">
-  <div id="main"><div class="legend" id="legMain"></div></div>
+  <div id="main"><div class="legend" id="legMain"></div><button id="ictCfgBtn" class="paneCfg" title="ICT 갭·불균형 설정">ICT ⚙</button></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
   <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
   <div id="rsPane" class="pane"><div class="legend" id="legRs"></div><button id="rsCfgBtn" class="paneCfg" title="RSI+Stoch 설정">⚙</button></div>
@@ -212,7 +213,9 @@ macdS.createPriceLine({ price: 0, color: css("--muted"), lineWidth: 1, lineStyle
 const RS_STORE = "bg-rsst";
 const RS_DEF = { showRsi: true, rsiLen: 14, maType: "SMA", maLen: 14, bbMult: 2, bgFill: true, grad: true,
                  showStoch: true, kLen: 14, kSmooth: 1, dLen: 3,
-                 rsiDiv: false, stDiv: false, stDivLine: "%K", lbL: 5, lbR: 5, rMin: 5, rMax: 60 };
+                 rsiDiv: false, stDiv: false, stDivLine: "%K", lbL: 5, lbR: 5, rMin: 5, rMax: 60,
+                 rsiColor: "#7e57c2", rsiWidth: 1, maColor: "#ffeb3b", bbColor: "#4caf50",
+                 kColor: "#2962ff", kWidth: 1, dColor: "#ff6d00", dWidth: 1 };
 let rs = { ...RS_DEF };
 try { Object.assign(rs, JSON.parse(localStorage.getItem(RS_STORE) || "{}")); } catch {}
 const RSC = { rsi: "#7E57C2", ma: "#FFEB3B", bb: "#4CAF50", k: "#2962FF", d: "#FF6D00", band: "#787B86",
@@ -362,7 +365,12 @@ function rsDivDraw(cs) {
 }
 
 function rsVisibility() {
-  const isBB = rs.maType === "SMA + Bollinger Bands";
+  const isBB = rs.maType === "SMA + Bollinger Bands", w = v => Math.min(4, Math.max(1, v | 0));
+  rsRsiS.applyOptions({ color: rs.rsiColor, lineWidth: w(rs.rsiWidth) });
+  rsMaS.applyOptions({ color: rs.maColor });
+  [rsBbU, rsBbL].forEach(s => s.applyOptions({ color: rs.bbColor }));
+  rsKS.applyOptions({ color: rs.kColor, lineWidth: w(rs.kWidth) });
+  rsDS.applyOptions({ color: rs.dColor, lineWidth: w(rs.dWidth) });
   rsRsiS.applyOptions({ visible: rs.showRsi });
   rsMaS.applyOptions({ visible: rs.showRsi && rs.maType !== "None" });
   [rsBbU, rsBbL].forEach(s => s.applyOptions({ visible: rs.showRsi && isBB }));
@@ -392,11 +400,11 @@ function rsLegend(t) {
   const v = n => n == null ? "-" : n.toFixed(2);
   const parts = [];
   if (rs.showRsi) {
-    parts.push(`RSI ${rs.rsiLen} <span style="color:${RSC.rsi}">${v(x.rsi)}</span>`);
-    if (rs.maType !== "None") parts.push(`<span style="color:${RSC.ma}">${v(x.ma)}</span>`);
-    if (rs.maType === "SMA + Bollinger Bands") parts.push(`<span style="color:${RSC.bb}">${v(x.bu)} ${v(x.bl)}</span>`);
+    parts.push(`RSI ${rs.rsiLen} <span style="color:${rs.rsiColor}">${v(x.rsi)}</span>`);
+    if (rs.maType !== "None") parts.push(`<span style="color:${rs.maColor}">${v(x.ma)}</span>`);
+    if (rs.maType === "SMA + Bollinger Bands") parts.push(`<span style="color:${rs.bbColor}">${v(x.bu)} ${v(x.bl)}</span>`);
   }
-  if (rs.showStoch) parts.push(`&nbsp;Stoch ${rs.kLen} ${rs.kSmooth} ${rs.dLen} <span style="color:${RSC.k}">${v(x.k)}</span> <span style="color:${RSC.d}">${v(x.d)}</span>`);
+  if (rs.showStoch) parts.push(`&nbsp;Stoch ${rs.kLen} ${rs.kSmooth} ${rs.dLen} <span style="color:${rs.kColor}">${v(x.k)}</span> <span style="color:${rs.dColor}">${v(x.d)}</span>`);
   document.getElementById("legRs").innerHTML = "RSI+Stoch &nbsp;" + parts.join(" ");
 }
 
@@ -406,51 +414,322 @@ const RS_FIELDS = [
   ["maType", "RSI 이동평균", ["None", "SMA", "SMA + Bollinger Bands", "EMA", "SMMA (RMA)", "WMA", "VWMA"]],
   ["maLen", "이동평균 길이", "int"], ["bbMult", "볼린저 배수", "num"],
   ["bgFill", "밴드 배경", "bool"], ["grad", "과매수·과매도 색", "bool"],
+  ["rsiColor", "RSI 선 색", "color"], ["rsiWidth", "RSI 선 두께 (1~4)", "int"], ["maColor", "이동평균 선 색", "color"], ["bbColor", "볼린저 선 색", "color"],
   ["h", "Stochastic"], ["showStoch", "Stochastic 표시", "bool"], ["kLen", "%K 길이", "int"], ["kSmooth", "%K 평활", "int"], ["dLen", "%D 평활", "int"],
+  ["kColor", "%K 선 색", "color"], ["kWidth", "%K 선 두께 (1~4)", "int"], ["dColor", "%D 선 색", "color"], ["dWidth", "%D 선 두께 (1~4)", "int"],
   ["h", "다이버전스"], ["rsiDiv", "RSI 다이버전스", "bool"], ["stDiv", "Stoch 다이버전스", "bool"], ["stDivLine", "Stoch 기준선", ["%K", "%D"]],
   ["lbL", "피벗 왼쪽 봉 수", "int"], ["lbR", "피벗 오른쪽 봉 수", "int"], ["rMin", "피벗 간격 최소", "int0"], ["rMax", "피벗 간격 최대", "int"],
 ];
-function rsBuildCfg() {
+function rsSave() {
+  try { localStorage.setItem(RS_STORE, JSON.stringify(rs)); } catch {}
+  rsDraw(true); rsLegend();
+}
+document.getElementById("rsCfgBtn").onclick = () =>
+  toggleCfg("rs", () => buildCfg("RSI+Stoch 설정", RS_FIELDS, () => rs, RS_DEF, v => { rs = v; }, rsSave));
+
+// ---------- 설정 창 (RSI+Stoch, ICT 같이 씀) ----------
+// fields: [키, 이름, 종류] 종류 = "bool" | "int" | "int0" | "num" | "color" | [선택지...], 키가 "h"면 소제목
+let cfgOpen = "";
+function buildCfg(title, fields, get, defs, set, save) {
   const box = document.getElementById("rsCfg"); box.innerHTML = "";
   const top = document.createElement("div"); top.className = "rsTop";
-  top.innerHTML = "<b>RSI+Stoch 설정</b>";
+  const b = document.createElement("b"); b.textContent = title; top.appendChild(b);
   const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "기본값";
-  reset.onclick = () => { rs = { ...RS_DEF }; rsSave(); rsBuildCfg(); };
+  reset.onclick = () => { set({ ...defs }); save(); buildCfg(title, fields, get, defs, set, save); };
   const close = document.createElement("button"); close.type = "button"; close.textContent = "닫기";
-  close.onclick = () => { box.hidden = true; };
+  close.onclick = () => { box.hidden = true; cfgOpen = ""; };
   top.append(reset, close); box.appendChild(top);
-  RS_FIELDS.forEach(([key, name, type]) => {
+  fields.forEach(([key, name, type]) => {
     if (key === "h") { const h = document.createElement("h4"); h.textContent = name; box.appendChild(h); return; }
-    const row = document.createElement("label"); row.textContent = name;
+    const o = get(), row = document.createElement("label"); row.textContent = name;
     let el;
     if (Array.isArray(type)) {
       el = document.createElement("select");
-      type.forEach(o => { const op = document.createElement("option"); op.value = op.textContent = o; el.appendChild(op); });
-      el.value = rs[key];
-      el.onchange = () => { rs[key] = el.value; rsSave(); };
+      type.forEach(v => { const op = document.createElement("option"); op.value = op.textContent = v; el.appendChild(op); });
+      el.value = o[key];
+      el.onchange = () => { get()[key] = el.value; save(); };
     } else if (type === "bool") {
-      el = document.createElement("input"); el.type = "checkbox"; el.checked = rs[key];
-      el.onchange = () => { rs[key] = el.checked; rsSave(); };
+      el = document.createElement("input"); el.type = "checkbox"; el.checked = o[key];
+      el.onchange = () => { get()[key] = el.checked; save(); };
+    } else if (type === "color") {
+      el = document.createElement("input"); el.type = "color"; el.value = o[key];
+      el.oninput = () => { get()[key] = el.value; save(); };
     } else {
-      el = document.createElement("input"); el.className = "num"; el.inputMode = "decimal"; el.value = rs[key];
+      el = document.createElement("input"); el.className = "num"; el.inputMode = "decimal"; el.value = o[key];
       el.onchange = () => {
         const n = type === "num" ? parseFloat(el.value) : parseInt(el.value);
         const min = type === "int0" ? 0 : type === "num" ? 0.001 : 1;
-        rs[key] = Number.isFinite(n) && n >= min ? n : RS_DEF[key]; el.value = rs[key]; rsSave();
+        get()[key] = Number.isFinite(n) && n >= min ? n : defs[key]; el.value = get()[key]; save();
       };
     }
     row.appendChild(el); box.appendChild(row);
   });
 }
-function rsSave() {
-  try { localStorage.setItem(RS_STORE, JSON.stringify(rs)); } catch {}
-  rsDraw(true); rsLegend();
-}
-document.getElementById("rsCfgBtn").onclick = () => {
+function toggleCfg(kind, build) {
   const box = document.getElementById("rsCfg");
-  if (box.hidden) rsBuildCfg();
-  box.hidden = !box.hidden;
+  if (!box.hidden && cfgOpen === kind) { box.hidden = true; cfgOpen = ""; return; }
+  build(); box.hidden = false; cfgOpen = kind; box.scrollTop = 0;
+}
+
+// ---------- ICT 갭·불균형 (트레이딩뷰 "ICT - Imbalances [VHX]" 파인 지표를 봉마다 그대로 따라 계산) ----------
+// VI(몸통 갭), GAP(꼬리까지 빈 구간), FVG, Implied FVG, Inverse FVG, Liquidity Void 박스를 가격 차트 뒤에 그린다.
+// 박스는 가격이 메우기 전까지 오른쪽으로 늘어나고, 메워지면 회색으로 멈춘다. 마지막(진행 중) 봉은 확정 전이라 늘리지 않는다.
+const ICT_STORE = "bg-ict";
+const ICT_DEF = {
+  show: true,
+  viType: "Classic", viMax: 8, viMit: "Engulf", viExt: true, viExtAll: false, viBu: "#00e640", viBe: "#e30000",
+  gapType: "True GAP", gapMax: 7, gapCE: true, gapMit: "Engulf", gapExt: true, gapCol: "#4ec1f7",
+  fvgType: "Normal", ifvg: false, inv: false, fvgMax: 15, invMax: 4, fvgMit: "Engulf", ifvgMit: "Engulf",
+  fvgCE: true, fvgExt: true, fvgBu: "#4caf50", fvgBe: "#f23645", invCol: "#fbc02d",
+  hlBox: true, label: true, mitGray: true,
 };
+let ict = { ...ICT_DEF };
+try { Object.assign(ict, JSON.parse(localStorage.getItem(ICT_STORE) || "{}")); } catch {}
+
+function ictCompute(cs, o) {
+  const n = cs.length, O = i => cs[i].open, H = i => cs[i].high, L = i => cs[i].low, C = i => cs[i].close;
+  const classic = o.viType === "Classic", adv = o.viType === "Advanced";
+  const trueGap = o.gapType === "True GAP", gapImb = o.gapType === "GAP + Inefficiency";
+  const plotFVG = o.fvgType === "Normal", lv = o.fvgType === "Liquidity Void", inv = o.inv;
+  const viU = [], viD = [], gaps = [], fvgU = [], fvgD = [], ifU = [], ifD = [], invU = [], invD = [];
+  // 파인처럼 "개수가 최대보다 많으면 가장 오래된 것 하나 지우고 넣기" (그래서 최대+1개까지 남는다)
+  const cap = (arr, max, b) => { if (arr.length > max) arr.shift(); arr.push(b); };
+  const mk = (kind, l, r, top, bot, text, ce) => ({ kind, l, r, top: Math.max(top, bot), bot: Math.min(top, bot), text,
+    ceY: ce ? (top + bot) / 2 : null, ceR: ce ? r : null, mit: false, hl: false, del: false, hidden: false });
+  const fvgUp = i => i >= 2 && L(i) > H(i - 2) && L(i - 1) <= H(i - 2) && H(i - 1) >= L(i);
+  const fvgDn = i => i >= 2 && H(i) < L(i - 2) && H(i) >= L(i - 1) && H(i - 1) >= L(i - 2);
+  const bTop = i => Math.max(O(i), C(i)), bBot = i => Math.min(O(i), C(i)), body = i => bTop(i) - bBot(i);
+
+  for (let i = 1; i < n; i++) {
+    const conf = i < n - 1;   // 마지막 봉은 아직 확정 전
+    const live = b => b && !b.del && b.r === i;
+    const ext = b => { b.r = i + 1; if (b.ceY != null) b.ceR = i + 1; };
+    const mit = b => { if (o.mitGray) b.mit = true; };
+    const bu = C(i) > O(i), be = C(i) < O(i), pbu = C(i - 1) > O(i - 1), pbe = C(i - 1) < O(i - 1);
+
+    // --- VI (몸통 사이 빈 곳) ---
+    if ((classic || adv) && O(i) > C(i - 1) && L(i) <= H(i - 1) && bu && pbu) cap(viU, o.viMax, mk("viU", i - 1, i + 1, O(i), C(i - 1), "VI+"));
+    if ((classic || adv) && O(i) < C(i - 1) && H(i) >= L(i - 1) && be && pbe) cap(viD, o.viMax, mk("viD", i - 1, i + 1, C(i - 1), O(i), "VI-"));
+    if (adv) {
+      if (O(i) < C(i - 1) && bu && pbu && H(i) >= L(i - 1)) cap(viU, o.viMax, mk("viU", i - 1, i + 1, C(i - 1), O(i), "VI+"));
+      if (O(i) > C(i - 1) && be && pbe && L(i) <= H(i - 1)) cap(viD, o.viMax, mk("viD", i - 1, i + 1, O(i), C(i - 1), "VI-"));
+      if (O(i) !== C(i - 1) && bu && pbe && H(i) >= L(i - 1) && L(i) <= H(i - 1)) cap(viU, o.viMax, mk("viU", i - 1, i + 1, O(i), C(i - 1), "VI+"));
+      if (O(i) !== C(i - 1) && be && pbu && L(i) <= H(i - 1) && H(i) >= L(i - 1)) cap(viD, o.viMax, mk("viD", i - 1, i + 1, O(i), C(i - 1), "VI-"));
+    }
+    if (o.viExtAll) [...viU, ...viD].forEach(b => { b.r = i + 1; });
+
+    // --- GAP (꼬리끼리도 안 닿은 구간) ---
+    if ((H(i - 1) < L(i) || L(i - 1) > H(i)) && (trueGap || gapImb)) {
+      const up = H(i - 1) < L(i);
+      const b = up
+        ? (trueGap ? mk("gapU", i - 1, i + 1, L(i), H(i - 1), "GAP+", o.gapCE) : mk("gapU", i - 1, i + 1, O(i), C(i - 1), "GAP+", o.gapCE))
+        : (trueGap ? mk("gapD", i - 1, i + 1, L(i - 1), H(i), "GAP-", o.gapCE) : mk("gapD", i - 1, i + 1, C(i - 1), O(i), "GAP-", o.gapCE));
+      if (b.ceY != null) b.ceR = i;
+      cap(gaps, o.gapMax, b);
+    }
+
+    // --- FVG ---
+    if (fvgUp(i) && !lv) cap(fvgU, o.fvgMax, plotFVG || inv ? mk("fvgU", i - 2, i, L(i), H(i - 2), "FVG+", o.fvgCE) : null);
+    if (fvgDn(i) && !lv) cap(fvgD, o.fvgMax, plotFVG || inv ? mk("fvgD", i - 2, i, L(i - 2), H(i), "FVG-", o.fvgCE) : null);
+    // Liquidity Void: 연달아 생긴 FVG를 하나로 합친다
+    if ((lv || inv) && !plotFVG) {
+      if (fvgUp(i) && fvgUp(i - 1) && fvgU.length) {
+        const last = fvgU.pop();
+        cap(fvgU, o.fvgMax, mk("fvgU", last ? last.l : i - 2, i, L(i), last ? last.bot : H(i - 2), "LV+", o.fvgCE));
+      }
+      if (fvgUp(i) && !fvgUp(i - 1)) cap(fvgU, o.fvgMax, mk("fvgU", i - 2, i, L(i), H(i - 2), "FVG+", o.fvgCE));
+      if (fvgDn(i) && fvgDn(i - 1) && fvgD.length) {
+        const last = fvgD.pop();
+        cap(fvgD, o.fvgMax, mk("fvgD", last ? last.l : i - 2, i, last ? last.top : L(i - 2), H(i), "LV-", o.fvgCE));
+      }
+      if (fvgDn(i) && !fvgDn(i - 1)) cap(fvgD, o.fvgMax, mk("fvgD", i - 2, i, L(i - 2), H(i), "FVG-", o.fvgCE));
+    }
+
+    // --- Implied FVG (꼬리 가운데끼리의 빈 곳) ---
+    if (o.ifvg && i >= 2) {
+      const k = i - 2;
+      if (H(i) > H(k) && L(k) < L(i) && L(i) <= H(k) && H(k) - bTop(k) > body(k) / 2 && bBot(i) - L(i) > body(i) / 2 &&
+          L(i) > L(i - 1) && (H(k) + bTop(k)) / 2 < (bBot(i) + L(i)) / 2 && H(i) > H(i - 1) && C(i - 1) > O(i - 1))
+        cap(ifU, o.fvgMax, mk("ifU", k, i + 1, (bBot(i) + L(i)) / 2, (H(k) + bTop(k)) / 2, "Imp.FVG+"));
+      if (L(i) < L(k) && H(k) > H(i) && H(i) >= L(k) && bBot(k) - L(k) > body(k) / 2 && H(i) - bTop(i) > body(i) / 2 &&
+          H(i) < H(i - 1) && (bBot(k) + L(k)) / 2 > (H(i) + bTop(i)) / 2 && L(i) < L(i - 1) && C(i - 1) < O(i - 1))
+        cap(ifD, o.fvgMax, mk("ifD", k, i + 1, (bBot(k) + L(k)) / 2, (bTop(i) + H(i)) / 2, "Imp.FVG-"));
+    }
+
+    // --- 늘리기·메움 판정 (파인과 같은 순서) ---
+    const each = (arr, f) => { for (let j = arr.length - 1; j >= 0; j--) if (live(arr[j])) f(arr[j]); };
+    if (o.fvgExt && conf && o.ifvgMit === "Engulf") {
+      each(ifU, b => C(i) >= b.bot && O(i) >= b.bot ? ext(b) : mit(b));
+      each(ifD, b => C(i) <= b.top && O(i) <= b.top ? ext(b) : mit(b));
+    }
+    if (o.fvgExt && o.ifvgMit === "Engulf" && o.hlBox) {
+      each(ifU, b => { if (C(i) >= b.bot && L(i) < b.top) b.hl = true; });
+      each(ifD, b => { if (C(i) <= b.top && H(i) > b.bot) b.hl = true; });
+    }
+    if (o.fvgExt && conf && o.ifvgMit === "Mitigate") {
+      each(ifU, b => L(i) >= b.top ? ext(b) : mit(b));
+      each(ifD, b => H(i) <= b.bot ? ext(b) : mit(b));
+    }
+    if (o.fvgExt && conf && o.fvgMit === "Engulf") {
+      each(fvgU, b => {
+        if (C(i) >= b.bot) ext(b);
+        else if (inv) { invD.push({ ...b, kind: "invD", text: "I.FVG-", hl: false, hidden: false }); b.del = true; }   // 아래로 뚫리면 하락 Inverse FVG
+        else mit(b);
+      });
+      each(fvgD, b => {
+        if (C(i) <= b.top) ext(b);
+        else if (inv) { invU.push({ ...b, kind: "invU", text: "I.FVG+", hl: false, hidden: false }); b.del = true; }   // 위로 뚫리면 상승 Inverse FVG
+        else mit(b);
+      });
+    }
+    if (o.fvgExt && o.fvgMit === "Engulf" && o.hlBox) {
+      each(fvgU, b => { if (C(i) >= b.bot && L(i) < b.top) b.hl = true; });
+      each(fvgD, b => { if (C(i) <= b.top && H(i) > b.bot) b.hl = true; });
+    }
+    if (conf && o.fvgMit === "Engulf" && inv) {
+      invU.forEach(b => { if (b.del) return; if (live(b) && C(i) >= b.bot) ext(b); else if (C(i) < b.bot) b.del = true; });
+      invD.forEach(b => { if (b.del) return; if (live(b) && C(i) <= b.top) ext(b); else if (C(i) > b.top) b.del = true; });
+    }
+    if (o.fvgExt && o.fvgMit === "Engulf" && inv && o.hlBox) {
+      each(invU, b => { if (C(i) >= b.bot && L(i) < b.top) b.hl = true; });
+      each(invD, b => { if (C(i) <= b.top && H(i) > b.bot) b.hl = true; });
+    }
+    if (!plotFVG && !lv && inv) [...fvgU, ...fvgD].forEach(b => { if (b) b.hidden = true; });   // Inverse FVG만 보기
+    if (o.fvgExt && conf && o.fvgMit === "Mitigate") {
+      each(fvgU, b => L(i) >= b.top ? ext(b) : mit(b));
+      each(fvgD, b => H(i) <= b.bot ? ext(b) : mit(b));
+    }
+    if (o.fvgExt && conf && o.fvgMit === "Rebalance") {
+      each(fvgU, b => {
+        if (L(i) >= b.top) ext(b);
+        else if (L(i) > b.bot) { b.top = L(i); ext(b); if (b.ceY != null) b.ceY = (L(i) + b.bot) / 2; }
+        else mit(b);
+      });
+      each(fvgD, b => {
+        if (H(i) <= b.bot) ext(b);
+        else if (H(i) < b.top) { b.bot = H(i); ext(b); if (b.ceY != null) b.ceY = (H(i) + b.top) / 2; }
+        else mit(b);
+      });
+    }
+    if (o.fvgExt && o.fvgMit === "Rebalance" && o.hlBox) {
+      each(fvgU, b => { if (L(i) < b.top && L(i) > b.bot) b.hl = true; });
+      each(fvgD, b => { if (H(i) > b.bot && H(i) < b.top) b.hl = true; });
+    }
+    if (invU.length > o.invMax) invU.shift();
+    if (invD.length > o.invMax) invD.shift();
+    if (o.viExt && conf && o.viMit === "Engulf") {
+      each(viU, b => C(i) >= b.bot ? ext(b) : mit(b));
+      each(viD, b => C(i) <= b.top ? ext(b) : mit(b));
+    }
+    if (o.viExt && o.viMit === "Engulf" && o.hlBox) {
+      each(viU, b => { if (C(i) >= b.bot && L(i) < b.top) b.hl = true; });
+      each(viD, b => { if (C(i) <= b.top && H(i) > b.bot) b.hl = true; });
+    }
+    if (o.viExt && conf && o.viMit === "Mitigate") {
+      each(viU, b => L(i) > b.top ? ext(b) : mit(b));
+      each(viD, b => H(i) < b.top ? ext(b) : mit(b));
+    }
+    const gU = gaps.filter(b => b.kind === "gapU"), gD = gaps.filter(b => b.kind === "gapD");
+    if (o.gapExt && conf && o.gapMit === "Engulf") {
+      each(gU, b => C(i) >= b.bot && O(i) >= b.bot ? ext(b) : mit(b));
+      each(gD, b => C(i) <= b.top && O(i) <= b.top ? ext(b) : mit(b));
+    }
+    if (o.gapExt && o.gapMit === "Engulf" && o.hlBox) {
+      each(gU, b => { if (C(i) >= b.bot && O(i) >= b.bot && L(i) < b.top) b.hl = true; });
+      each(gD, b => { if (C(i) <= b.top && O(i) <= b.top && H(i) > b.bot) b.hl = true; });
+    }
+    if (o.gapExt && conf && o.gapMit === "Rebalance") {
+      each(gU, b => {
+        if (L(i) >= b.top) ext(b);
+        else if (L(i) > b.bot) { b.top = L(i); ext(b); if (b.ceY != null) b.ceY = (L(i) + b.bot) / 2; }
+        else mit(b);
+      });
+      each(gD, b => {
+        if (H(i) <= b.bot) ext(b);
+        else if (H(i) < b.top) { b.bot = H(i); ext(b); if (b.ceY != null) b.ceY = (H(i) + b.top) / 2; }
+        else mit(b);
+      });
+    }
+    if (o.gapExt && o.gapMit === "Rebalance" && o.hlBox) {
+      each(gU, b => { if (L(i) > b.bot && L(i) < b.top) b.hl = true; });
+      each(gD, b => { if (H(i) < b.top && H(i) > b.bot) b.hl = true; });
+    }
+  }
+  return [...gaps, ...viU, ...viD, ...fvgU, ...fvgD, ...ifU, ...ifD, ...invU, ...invD].filter(b => b && !b.del && !b.hidden);
+}
+
+// 가격 차트 뒤에 박스를 그리는 플러그인 (lightweight-charts 4.1+ series primitive)
+const hexA = (hex, a) => { const v = parseInt(hex.slice(1), 16); return `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`; };
+const ictPrim = {
+  boxes: [], req: null,
+  attached(p) { this.req = p.requestUpdate; }, detached() { this.req = null; },
+  updateAllViews() {},
+  paneViews() { return [this.view]; },
+  view: { zOrder: () => "bottom", renderer: () => ({ draw: t => ictPrim.draw(t) }) },
+  base(b) {
+    return { viU: [ict.viBu, .1], viD: [ict.viBe, .1], gapU: [ict.gapCol, .1], gapD: [ict.gapCol, .1],
+             fvgU: [ict.fvgBu, .1], fvgD: [ict.fvgBe, .1], ifU: [ict.fvgBu, .1], ifD: [ict.fvgBe, .1],
+             invU: [ict.invCol, .06], invD: [ict.invCol, .06] }[b.kind];
+  },
+  draw(target) {
+    if (!ict.show || !this.boxes.length) return;
+    const ts = main.timeScale();
+    target.useMediaCoordinateSpace(({ context: ctx }) => {
+      ctx.save(); ctx.font = "9px -apple-system, 'Segoe UI', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      for (const b of this.boxes) {
+        const x1 = ts.logicalToCoordinate(b.l), x2 = ts.logicalToCoordinate(b.r);
+        const y1 = candleS.priceToCoordinate(b.top), y2 = candleS.priceToCoordinate(b.bot);
+        if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+        const [col, a] = this.base(b), gray = "rgba(120,123,134,.08)";
+        const w = x2 - x1, h = Math.max(1, y2 - y1);
+        ctx.fillStyle = b.mit ? gray : hexA(col, b.hl ? .2 : a);
+        ctx.fillRect(x1, y1, w, h);
+        ctx.strokeStyle = b.mit ? gray : hexA(col, b.hl ? .33 : .15); ctx.lineWidth = 1;
+        ctx.strokeRect(x1 + .5, y1 + .5, w - 1, h - 1);
+        if (b.ceY != null) {
+          const yc = candleS.priceToCoordinate(b.ceY), xc = ts.logicalToCoordinate(b.ceR);
+          if (yc != null && xc != null) {
+            ctx.strokeStyle = b.mit ? gray : hexA(col, .5); ctx.setLineDash([4, 3]);
+            ctx.beginPath(); ctx.moveTo(x1, Math.round(yc) + .5); ctx.lineTo(xc, Math.round(yc) + .5); ctx.stroke(); ctx.setLineDash([]);
+          }
+        }
+        if (ict.label && w > 24 && h > 8) {
+          ctx.fillStyle = b.mit ? "rgba(161,163,171,.12)" : "rgb(161,163,171)";
+          ctx.fillText(b.text, x1 + w / 2, y1 + h / 2);
+        }
+      }
+      ctx.restore();
+    });
+  },
+};
+candleS.attachPrimitive(ictPrim);
+
+function ictUpdate() {
+  ictPrim.boxes = ict.show && state.candles.length ? ictCompute(state.candles, ict) : [];
+  ictPrim.req && ictPrim.req();
+}
+
+const ICT_FIELDS = [
+  ["show", "ICT 박스 표시", "bool"],
+  ["h", "Volume Imbalance (VI)"], ["viType", "VI 종류", ["None", "Classic", "Advanced"]], ["viMax", "VI 최대 개수", "int"],
+  ["viMit", "VI 메움 기준", ["Engulf", "Mitigate"]], ["viExt", "안 메운 VI 늘리기", "bool"], ["viExtAll", "모든 VI 늘리기", "bool"],
+  ["viBu", "상승 VI 색", "color"], ["viBe", "하락 VI 색", "color"],
+  ["h", "GAP"], ["gapType", "GAP 종류", ["None", "True GAP", "GAP + Inefficiency"]], ["gapMax", "GAP 최대 개수", "int"],
+  ["gapCE", "GAP 가운데선 (C.E.)", "bool"], ["gapMit", "GAP 메움 기준", ["Engulf", "Rebalance"]], ["gapExt", "안 메운 GAP 늘리기", "bool"],
+  ["gapCol", "GAP 색", "color"],
+  ["h", "FVG"], ["fvgType", "FVG 종류", ["None", "Normal", "Liquidity Void"]], ["ifvg", "Implied FVG", "bool"], ["inv", "Inverse FVG (메움 기준 Engulf일 때)", "bool"],
+  ["fvgMax", "FVG·Implied 최대 개수", "int"], ["invMax", "Inverse FVG 최대 개수", "int"],
+  ["fvgMit", "FVG·LV 메움 기준", ["Engulf", "Mitigate", "Rebalance"]], ["ifvgMit", "Implied FVG 메움 기준", ["Engulf", "Mitigate"]],
+  ["fvgCE", "FVG 가운데선 (C.E.)", "bool"], ["fvgExt", "안 메운 FVG 늘리기", "bool"],
+  ["fvgBu", "상승 FVG 색", "color"], ["fvgBe", "하락 FVG 색", "color"], ["invCol", "Inverse FVG 색", "color"],
+  ["h", "박스"], ["hlBox", "가격이 들어오면 진하게", "bool"], ["label", "글자 표시", "bool"], ["mitGray", "메운 박스는 회색", "bool"],
+];
+function ictSave() {
+  try { localStorage.setItem(ICT_STORE, JSON.stringify(ict)); } catch {}
+  ictUpdate();
+}
+document.getElementById("ictCfgBtn").onclick = () =>
+  toggleCfg("ict", () => buildCfg("ICT 갭·불균형 설정", ICT_FIELDS, () => ict, ICT_DEF, v => { ict = v; }, ictSave));
 
 // 모든 차트의 시간축과 십자선 맞추기
 const PANES = [
@@ -589,7 +868,7 @@ function drawAll() {
   kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
   dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
   candleS.setMarkers(crossMarkers());
-  drawIndicators(true); rsDraw(true);
+  drawIndicators(true); rsDraw(true); ictUpdate();
   header(); legend();
 }
 
@@ -603,7 +882,7 @@ function drawLast() {
   stochCache[stochCache.length - 1] = s;
   kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
   dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
-  drawIndicators(false); rsDraw(false);
+  drawIndicators(false); rsDraw(false); ictUpdate();
   header(); legend();
 }
 
@@ -786,7 +1065,7 @@ async function start() {
   document.getElementById("srcName").textContent = state.market === "stock"
     ? `${state.stock.code} · ${state.stock.market}` : "비트겟 선물";
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
-  rsiCache = []; macdCache = []; rsReset();
+  rsiCache = []; macdCache = []; rsReset(); ictUpdate();
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
   saveSettings();
