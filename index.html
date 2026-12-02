@@ -75,6 +75,18 @@
   .syncBtn.on { color:var(--up); border-color:var(--up); }
   .syncBtn.err { color:var(--down); border-color:var(--down); }
   #cfgBtn { display:none; }
+  .paneCfg { position:absolute; top:4px; right:88px; z-index:4; padding:1px 7px; font-size:12px; color:var(--muted);
+             background:var(--panel); cursor:pointer; }
+  #rsCfg { position:fixed; right:12px; bottom:12px; z-index:40; width:300px; max-height:80vh; overflow:auto;
+           background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+           box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  #rsCfg .rsTop { display:flex; align-items:center; gap:6px; }
+  #rsCfg .rsTop b { margin-right:auto; }
+  #rsCfg .rsTop button { padding:3px 8px; font-size:12px; cursor:pointer; }
+  #rsCfg h4 { margin:10px 0 4px; font-size:12px; color:var(--muted); font-weight:600; }
+  #rsCfg label { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:3px 0; }
+  #rsCfg input.num { width:64px; }
+  #rsCfg input[type=checkbox] { width:18px; height:18px; }
   @media (max-width:640px) {
     header { gap:6px 8px; padding:6px 8px; }
     header .grp, header .stoch { display:none; }
@@ -85,6 +97,7 @@
     #main { flex:2.2; }
     .pane { min-height:70px; }
     #toasts { right:8px; left:8px; bottom:8px; max-width:none; }
+    #rsCfg { left:8px; right:8px; width:auto; }
   }
   .legend { position:absolute; left:10px; top:6px; z-index:3; pointer-events:none;
             font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
@@ -122,9 +135,11 @@
   <div id="main"><div class="legend" id="legMain"></div></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
   <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
+  <div id="rsPane" class="pane"><div class="legend" id="legRs"></div><button id="rsCfgBtn" class="paneCfg" title="RSI+Stoch 설정">⚙</button></div>
   <div id="macdPane" class="pane"><div class="legend" id="legMacd"></div></div>
 </div>
 <div id="toasts"></div>
+<div id="rsCfg" hidden></div>
 
 <script>
 const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
@@ -178,11 +193,257 @@ const macdS = macdC.addLineSeries({ color: css("--k"), lineWidth: 2, priceLineVi
 const sigS = macdC.addLineSeries({ color: css("--d"), lineWidth: 2, priceLineVisible: false });
 macdS.createPriceLine({ price: 0, color: css("--muted"), lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false });
 
+// ---------- RSI + Stochastic (트레이딩뷰 "RSI+Stoch" 파인 지표와 같은 계산) ----------
+// RSI(와일더) + RSI 이동평균/볼린저, Stochastic %K·%D, 과매수·과매도 색, 정규 다이버전스.
+const RS_STORE = "bg-rsst";
+const RS_DEF = { showRsi: true, rsiLen: 14, maType: "SMA", maLen: 14, bbMult: 2, bgFill: true, grad: true,
+                 showStoch: true, kLen: 14, kSmooth: 1, dLen: 3,
+                 rsiDiv: false, stDiv: false, stDivLine: "%K", lbL: 5, lbR: 5, rMin: 5, rMax: 60 };
+let rs = { ...RS_DEF };
+try { Object.assign(rs, JSON.parse(localStorage.getItem(RS_STORE) || "{}")); } catch {}
+const RSC = { rsi: "#7E57C2", ma: "#FFEB3B", bb: "#4CAF50", k: "#2962FF", d: "#FF6D00", band: "#787B86",
+              bull: "#4CAF50", bear: "#F23645", sBull: "#089981", sBear: "#F23645" };
+
+const rsC = LightweightCharts.createChart(document.getElementById("rsPane"), hiddenTime);
+rsC.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
+const rsQuiet = { lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: fixed };
+const clear = "rgba(0,0,0,0)";
+// 밴드 배경: 값이 늘 80(70)인 선을 20(30) 기준으로 칠해서 두 밴드 사이만 색을 깐다
+const bandFill = (top, base, rgba) => rsC.addBaselineSeries({ ...rsQuiet, baseValue: { type: "price", price: base },
+  topLineColor: clear, bottomLineColor: clear, topFillColor1: rgba, topFillColor2: rgba, bottomFillColor1: clear, bottomFillColor2: clear });
+const rsBgSt = bandFill(80, 20, "rgba(33,150,243,.10)");
+const rsBgRsi = bandFill(70, 30, "rgba(126,87,194,.10)");
+// 과매수(70 위)는 초록, 과매도(30 아래)는 빨강 그라데이션
+const rsOb = rsC.addBaselineSeries({ ...rsQuiet, baseValue: { type: "price", price: 70 }, topLineColor: clear, bottomLineColor: clear,
+  topFillColor1: "rgba(76,175,80,.75)", topFillColor2: "rgba(76,175,80,0)", bottomFillColor1: clear, bottomFillColor2: clear });
+const rsOs = rsC.addBaselineSeries({ ...rsQuiet, baseValue: { type: "price", price: 30 }, topLineColor: clear, bottomLineColor: clear,
+  topFillColor1: clear, topFillColor2: clear, bottomFillColor1: "rgba(242,54,69,0)", bottomFillColor2: "rgba(242,54,69,.75)" });
+const rsBbU = rsC.addLineSeries({ ...rsQuiet, color: RSC.bb, lineWidth: 1 });
+const rsBbL = rsC.addLineSeries({ ...rsQuiet, color: RSC.bb, lineWidth: 1 });
+const rsMaS = rsC.addLineSeries({ color: RSC.ma, lineWidth: 1, priceLineVisible: false, autoscaleInfoProvider: fixed });
+const rsRsiS = rsC.addLineSeries({ color: RSC.rsi, lineWidth: 1, priceLineVisible: false, autoscaleInfoProvider: fixed });
+const rsKS = rsC.addLineSeries({ color: RSC.k, lineWidth: 1, priceLineVisible: false, autoscaleInfoProvider: fixed });
+const rsDS = rsC.addLineSeries({ color: RSC.d, lineWidth: 1, priceLineVisible: false, autoscaleInfoProvider: fixed });
+const hl = (s, v, mid) => s.createPriceLine({ price: v, color: mid ? "rgba(120,123,134,.5)" : RSC.band, lineWidth: 1,
+  lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false });
+[70, 50, 30].forEach(v => hl(rsRsiS, v, v === 50));
+[80, 50, 20].forEach(v => hl(rsKS, v, v === 50));
+const RS_SERIES = [rsBgSt, rsBgRsi, rsOb, rsOs, rsBbU, rsBbL, rsMaS, rsRsiS, rsKS, rsDS];
+let rsCache = [], rsSegs = [];
+
+// 파인의 ta.* 와 같은 계산 (앞쪽 값 없음은 null)
+function smaOf(a, n) {
+  return a.map((_, i) => {
+    if (i < n - 1) return null;
+    let s = 0; for (let j = i - n + 1; j <= i; j++) { if (a[j] == null) return null; s += a[j]; }
+    return s / n;
+  });
+}
+function seeded(a, n, next) {   // 첫 값은 SMA, 그다음부터 next(이전값, 지금값)
+  const s = smaOf(a, n); let prev = null;
+  return a.map((x, i) => { prev = prev == null ? s[i] : x == null ? prev : next(prev, x); return prev; });
+}
+const rmaOf = (a, n) => seeded(a, n, (p, x) => (x + (n - 1) * p) / n);
+const emaOf = (a, n) => seeded(a, n, (p, x) => x * 2 / (n + 1) + p * (1 - 2 / (n + 1)));
+function wmaOf(a, n) {
+  return a.map((_, i) => {
+    if (i < n - 1) return null;
+    let s = 0; for (let j = 0; j < n; j++) { const x = a[i - n + 1 + j]; if (x == null) return null; s += x * (j + 1); }
+    return s / (n * (n + 1) / 2);
+  });
+}
+function stdevOf(a, n) {   // 파인 기본(모집단) 표준편차
+  const m = smaOf(a, n);
+  return a.map((_, i) => {
+    if (m[i] == null) return null;
+    let s = 0; for (let j = i - n + 1; j <= i; j++) s += (a[j] - m[i]) ** 2;
+    return Math.sqrt(s / n);
+  });
+}
+function rsiOf(cl, n) {
+  const ch = cl.map((c, i) => i ? c - cl[i - 1] : null);
+  const up = rmaOf(ch.map(x => x == null ? null : Math.max(x, 0)), n);
+  const dn = rmaOf(ch.map(x => x == null ? null : -Math.min(x, 0)), n);
+  return cl.map((_, i) => up[i] == null || dn[i] == null ? null : dn[i] === 0 ? 100 : up[i] === 0 ? 0 : 100 - 100 / (1 + up[i] / dn[i]));
+}
+function maOf(a, n, type, vol) {
+  switch (type) {
+    case "EMA": return emaOf(a, n);
+    case "SMMA (RMA)": return rmaOf(a, n);
+    case "WMA": return wmaOf(a, n);
+    case "VWMA": {
+      const pv = smaOf(a.map((x, i) => x == null ? null : x * vol[i]), n), v = smaOf(vol, n);
+      return pv.map((x, i) => x == null || !v[i] ? null : x / v[i]);
+    }
+    case "None": return a.map(() => null);
+    default: return smaOf(a, n);   // SMA, SMA + Bollinger Bands
+  }
+}
+
+// 정규 다이버전스: 피벗 저점끼리(값은 높아지고 가격은 낮아짐 = Bull), 피벗 고점끼리(반대 = Bear)
+function divergences(src, cs) {
+  const L = rs.lbL, R = rs.lbR, out = { bull: [], bear: [] };
+  let pl = null, ph = null;
+  for (let i = L + R; i < cs.length; i++) {
+    const p = i - R, v = src[p];
+    if (v == null) continue;
+    let low = true, high = true;
+    for (let j = 1; j <= L; j++) { const x = src[p - j]; if (x == null) { low = high = false; break; } if (!(v < x)) low = false; if (!(v > x)) high = false; }
+    for (let j = 1; j <= R; j++) { const x = src[p + j]; if (x == null) { low = high = false; break; } if (!(v <= x)) low = false; if (!(v >= x)) high = false; }
+    const inRange = prev => { const n = i - prev.i - 1; return rs.rMin <= n && n <= rs.rMax; };
+    if (low) {
+      const cur = { i, t: cs[p].time, v, px: cs[p].low };
+      if (pl && cur.v > pl.v && cur.px < pl.px && inRange(pl)) out.bull.push([pl, cur]);
+      pl = cur;
+    }
+    if (high) {
+      const cur = { i, t: cs[p].time, v, px: cs[p].high };
+      if (ph && cur.v < ph.v && cur.px > ph.px && inRange(ph)) out.bear.push([ph, cur]);
+      ph = cur;
+    }
+  }
+  return out;
+}
+
+function rsCompute(cs) {
+  const cl = cs.map(c => c.close);
+  const r = rsiOf(cl, rs.rsiLen);
+  const ma = maOf(r, rs.maLen, rs.maType, cs.map(c => c.volume || 0));
+  const sd = rs.maType === "SMA + Bollinger Bands" ? stdevOf(r, rs.maLen) : null;
+  const raw = cs.map((c, i) => {
+    if (i < rs.kLen - 1) return null;
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - rs.kLen + 1; j <= i; j++) { hh = Math.max(hh, cs[j].high); ll = Math.min(ll, cs[j].low); }
+    return hh === ll ? null : (c.close - ll) / (hh - ll) * 100;
+  });
+  const k = smaOf(raw, rs.kSmooth), d = smaOf(k, rs.dLen);
+  return cs.map((c, i) => ({ time: c.time, rsi: r[i], ma: ma[i], k: k[i], d: d[i],
+    bu: sd && ma[i] != null && sd[i] != null ? ma[i] + sd[i] * rs.bbMult : null,
+    bl: sd && ma[i] != null && sd[i] != null ? ma[i] - sd[i] * rs.bbMult : null }));
+}
+
+function rsDivDraw(cs) {
+  rsSegs.forEach(s => rsC.removeSeries(s)); rsSegs = [];
+  const seg = (a, b, color, onS) => {
+    const s = rsC.addLineSeries({ ...rsQuiet, color, lineWidth: 2 });
+    s.setData([{ time: a.t, value: a.v }, { time: b.t, value: b.v }]); rsSegs.push(s);
+  };
+  const mk = (list, pos, color, text) => list.map(([, b]) => ({ time: b.t, position: pos, color,
+    shape: pos === "belowBar" ? "arrowUp" : "arrowDown", text }));
+  let rm = [], sm = [];
+  if (rs.rsiDiv && rs.showRsi) {
+    const dv = divergences(rsCache.map(x => x.rsi), cs);
+    dv.bull.forEach(([a, b]) => seg(a, b, RSC.bull)); dv.bear.forEach(([a, b]) => seg(a, b, RSC.bear));
+    rm = [...mk(dv.bull, "belowBar", RSC.bull, "Bull"), ...mk(dv.bear, "aboveBar", RSC.bear, "Bear")];
+  }
+  const stS = rs.stDivLine === "%D" ? rsDS : rsKS;
+  if (rs.stDiv && rs.showStoch) {
+    const dv = divergences(rsCache.map(x => rs.stDivLine === "%D" ? x.d : x.k), cs);
+    dv.bull.forEach(([a, b]) => seg(a, b, RSC.sBull)); dv.bear.forEach(([a, b]) => seg(a, b, RSC.sBear));
+    sm = [...mk(dv.bull, "belowBar", RSC.sBull, "S-Bull"), ...mk(dv.bear, "aboveBar", RSC.sBear, "S-Bear")];
+  }
+  const byT = (a, b) => a.time - b.time;
+  rsRsiS.setMarkers(rm.sort(byT));
+  rsKS.setMarkers(stS === rsKS ? sm.sort(byT) : []); rsDS.setMarkers(stS === rsDS ? sm.sort(byT) : []);
+}
+
+function rsVisibility() {
+  const isBB = rs.maType === "SMA + Bollinger Bands";
+  rsRsiS.applyOptions({ visible: rs.showRsi });
+  rsMaS.applyOptions({ visible: rs.showRsi && rs.maType !== "None" });
+  [rsBbU, rsBbL].forEach(s => s.applyOptions({ visible: rs.showRsi && isBB }));
+  rsBgRsi.applyOptions({ visible: rs.showRsi && rs.bgFill });
+  [rsOb, rsOs].forEach(s => s.applyOptions({ visible: rs.showRsi && rs.grad }));
+  [rsKS, rsDS].forEach(s => s.applyOptions({ visible: rs.showStoch }));
+  rsBgSt.applyOptions({ visible: rs.showStoch && rs.bgFill });
+}
+
+// all=true 이거나 봉 수가 바뀌면 전부 다시 그리고, 아니면 마지막 봉만 고친다
+function rsDraw(all) {
+  const cs = state.candles; if (!cs.length) return;
+  const full = all || cs.length !== rsCache.length;
+  rsCache = rsCompute(cs);
+  const rows = full ? rsCache : rsCache.slice(-1);
+  const put = (s, f) => full ? s.setData(rows.map(x => pt(x.time, f(x)))) : s.update(pt(rows[0].time, f(rows[0])));
+  put(rsBgSt, () => 80); put(rsBgRsi, () => 70);
+  put(rsOb, x => x.rsi); put(rsOs, x => x.rsi);
+  put(rsBbU, x => x.bu); put(rsBbL, x => x.bl); put(rsMaS, x => x.ma);
+  put(rsRsiS, x => x.rsi); put(rsKS, x => x.k); put(rsDS, x => x.d);
+  if (full) { rsVisibility(); rsDivDraw(cs); }
+}
+function rsReset() { RS_SERIES.forEach(s => s.setData([])); rsSegs.forEach(s => rsC.removeSeries(s)); rsSegs = []; rsCache = []; }
+
+function rsLegend(t) {
+  const x = at(rsCache, t) || rsCache[rsCache.length - 1] || {};
+  const v = n => n == null ? "-" : n.toFixed(2);
+  const parts = [];
+  if (rs.showRsi) {
+    parts.push(`RSI ${rs.rsiLen} <span style="color:${RSC.rsi}">${v(x.rsi)}</span>`);
+    if (rs.maType !== "None") parts.push(`<span style="color:${RSC.ma}">${v(x.ma)}</span>`);
+    if (rs.maType === "SMA + Bollinger Bands") parts.push(`<span style="color:${RSC.bb}">${v(x.bu)} ${v(x.bl)}</span>`);
+  }
+  if (rs.showStoch) parts.push(`&nbsp;Stoch ${rs.kLen} ${rs.kSmooth} ${rs.dLen} <span style="color:${RSC.k}">${v(x.k)}</span> <span style="color:${RSC.d}">${v(x.d)}</span>`);
+  document.getElementById("legRs").innerHTML = "RSI+Stoch &nbsp;" + parts.join(" ");
+}
+
+// ---------- RSI+Stoch 설정 창 ----------
+const RS_FIELDS = [
+  ["h", "RSI"], ["showRsi", "RSI 표시", "bool"], ["rsiLen", "RSI 길이", "int"],
+  ["maType", "RSI 이동평균", ["None", "SMA", "SMA + Bollinger Bands", "EMA", "SMMA (RMA)", "WMA", "VWMA"]],
+  ["maLen", "이동평균 길이", "int"], ["bbMult", "볼린저 배수", "num"],
+  ["bgFill", "밴드 배경", "bool"], ["grad", "과매수·과매도 색", "bool"],
+  ["h", "Stochastic"], ["showStoch", "Stochastic 표시", "bool"], ["kLen", "%K 길이", "int"], ["kSmooth", "%K 평활", "int"], ["dLen", "%D 평활", "int"],
+  ["h", "다이버전스"], ["rsiDiv", "RSI 다이버전스", "bool"], ["stDiv", "Stoch 다이버전스", "bool"], ["stDivLine", "Stoch 기준선", ["%K", "%D"]],
+  ["lbL", "피벗 왼쪽 봉 수", "int"], ["lbR", "피벗 오른쪽 봉 수", "int"], ["rMin", "피벗 간격 최소", "int0"], ["rMax", "피벗 간격 최대", "int"],
+];
+function rsBuildCfg() {
+  const box = document.getElementById("rsCfg"); box.innerHTML = "";
+  const top = document.createElement("div"); top.className = "rsTop";
+  top.innerHTML = "<b>RSI+Stoch 설정</b>";
+  const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "기본값";
+  reset.onclick = () => { rs = { ...RS_DEF }; rsSave(); rsBuildCfg(); };
+  const close = document.createElement("button"); close.type = "button"; close.textContent = "닫기";
+  close.onclick = () => { box.hidden = true; };
+  top.append(reset, close); box.appendChild(top);
+  RS_FIELDS.forEach(([key, name, type]) => {
+    if (key === "h") { const h = document.createElement("h4"); h.textContent = name; box.appendChild(h); return; }
+    const row = document.createElement("label"); row.textContent = name;
+    let el;
+    if (Array.isArray(type)) {
+      el = document.createElement("select");
+      type.forEach(o => { const op = document.createElement("option"); op.value = op.textContent = o; el.appendChild(op); });
+      el.value = rs[key];
+      el.onchange = () => { rs[key] = el.value; rsSave(); };
+    } else if (type === "bool") {
+      el = document.createElement("input"); el.type = "checkbox"; el.checked = rs[key];
+      el.onchange = () => { rs[key] = el.checked; rsSave(); };
+    } else {
+      el = document.createElement("input"); el.className = "num"; el.inputMode = "decimal"; el.value = rs[key];
+      el.onchange = () => {
+        const n = type === "num" ? parseFloat(el.value) : parseInt(el.value);
+        const min = type === "int0" ? 0 : type === "num" ? 0.001 : 1;
+        rs[key] = Number.isFinite(n) && n >= min ? n : RS_DEF[key]; el.value = rs[key]; rsSave();
+      };
+    }
+    row.appendChild(el); box.appendChild(row);
+  });
+}
+function rsSave() {
+  try { localStorage.setItem(RS_STORE, JSON.stringify(rs)); } catch {}
+  rsDraw(true); rsLegend();
+}
+document.getElementById("rsCfgBtn").onclick = () => {
+  const box = document.getElementById("rsCfg");
+  if (box.hidden) rsBuildCfg();
+  box.hidden = !box.hidden;
+};
+
 // 모든 차트의 시간축과 십자선 맞추기
 const PANES = [
   { chart: main, series: candleS, val: t => byTime(t)?.close },
   { chart: sub, series: kS, val: t => at(stochCache, t)?.k },
   { chart: rsiC, series: rsiS, val: t => at(rsiCache, t)?.v },
+  { chart: rsC, series: rsRsiS, val: t => at(rsCache, t)?.rsi },
   { chart: macdC, series: macdS, val: t => at(macdCache, t)?.macd },
 ];
 let syncing = false;
@@ -196,7 +457,9 @@ PANES.forEach(p => {
     PANES.forEach(o => {
       if (o === p) return;
       const v = e.time != null ? o.val(e.time) : null;
-      v != null ? o.chart.setCrosshairPosition(v, e.time, o.series) : o.chart.clearCrosshairPosition();
+      // 데이터를 바꾸는 중이면 그 시간이 아직 없는 창도 있다. 십자선 하나 때문에 불러오기가 멈추지 않게 막는다
+      try { v != null ? o.chart.setCrosshairPosition(v, e.time, o.series) : o.chart.clearCrosshairPosition(); }
+      catch { o.chart.clearCrosshairPosition(); }
     });
     legend(e.time);
   });
@@ -312,7 +575,7 @@ function drawAll() {
   kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
   dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
   candleS.setMarkers(crossMarkers());
-  drawIndicators(true);
+  drawIndicators(true); rsDraw(true);
   header(); legend();
 }
 
@@ -326,7 +589,7 @@ function drawLast() {
   stochCache[stochCache.length - 1] = s;
   kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
   dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
-  drawIndicators(false);
+  drawIndicators(false); rsDraw(false);
   header(); legend();
 }
 
@@ -378,6 +641,7 @@ function legend(t) {
   document.getElementById("legMacd").innerHTML =
     `MACD ${num("mf", 12)} ${num("ms", 26)} ${num("mg", 9)} &nbsp; <span class="${(m.hist ?? 0) >= 0 ? "up" : "down"}">${f2(m.hist)}</span>
      <span style="color:var(--k)">${f2(m.macd)}</span> <span style="color:var(--d)">${f2(m.signal)}</span>`;
+  rsLegend(c.time);
 }
 
 // ---------- 데이터 ----------
@@ -508,7 +772,7 @@ async function start() {
   document.getElementById("srcName").textContent = state.market === "stock"
     ? `${state.stock.code} · ${state.stock.market}` : "비트겟 선물";
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
-  rsiCache = []; macdCache = [];
+  rsiCache = []; macdCache = []; rsReset();
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
   saveSettings();
