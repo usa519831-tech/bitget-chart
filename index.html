@@ -16,7 +16,7 @@
            border-bottom:1px solid var(--line); background:var(--panel); }
   input, select, button { background:var(--bg); color:var(--text); border:1px solid var(--line);
            border-radius:4px; padding:5px 8px; font:inherit; }
-  input.sym { width:110px; text-transform:uppercase; }
+  input.sym { width:150px; }
   input.num { width:44px; text-align:center; }
   .tfs { display:flex; gap:2px; }
   .tfs button { border:none; background:transparent; color:var(--muted); padding:5px 7px; cursor:pointer; }
@@ -47,6 +47,18 @@
            padding:10px 12px; box-shadow:0 6px 20px rgba(0,0,0,.4); cursor:pointer; line-height:1.5; }
   .toast b { font-size:14px; }
   .toast small { color:var(--muted); }
+  .symbox { position:relative; }
+  #symList { position:absolute; left:0; top:calc(100% + 4px); z-index:20; min-width:260px; max-width:calc(100vw - 24px);
+             background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.45);
+             max-height:60vh; overflow:auto; }
+  #symList button { display:flex; width:100%; gap:8px; align-items:baseline; border:none; border-bottom:1px solid var(--line);
+             border-radius:0; background:transparent; text-align:left; padding:9px 10px; cursor:pointer; }
+  #symList button:last-child { border-bottom:none; }
+  #symList button:hover, #symList button.sel { background:var(--line); }
+  #symList .nm { color:var(--text); font-weight:600; }
+  #symList .cd { color:var(--muted); font-size:12px; margin-left:auto; white-space:nowrap; }
+  #symList .empty { padding:10px; color:var(--muted); }
+  .src { color:var(--muted); font-size:12px; }
   #cfgBtn { display:none; }
   @media (max-width:640px) {
     header { gap:6px 8px; padding:6px 8px; }
@@ -65,7 +77,9 @@
 </head>
 <body>
 <header>
-  <input class="sym" id="sym" value="BTCUSDT" title="심볼 입력 후 Enter">
+  <span class="symbox"><input class="sym" id="sym" value="BTCUSDT" autocomplete="off" placeholder="코인·종목 검색"
+    title="코인: BTCUSDT처럼 입력 / 주식: 삼성전자, 005930, 애플, TSLA처럼 입력"><div id="symList" hidden></div></span>
+  <span class="src" id="srcName"></span>
   <div class="tfs" id="tfs"></div>
   <span class="price" id="price">-</span>
   <span class="chg" id="chg"></span>
@@ -101,7 +115,8 @@ const STORE = "bg-chart-v2";
 const TZ = -new Date().getTimezoneOffset() * 60;   // 차트를 내 컴퓨터 시간으로 표시
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
-let state = { symbol: "BTCUSDT", tf: "1D", candles: [], ws: null, pingTimer: null, open24: null };
+let state = { symbol: "BTCUSDT", tf: "1D", candles: [], ws: null, pingTimer: null, open24: null,
+              market: "crypto", stock: null, poll: null, chgPct: null, dec: null };
 
 // ---------- 차트 ----------
 const baseOpts = {
@@ -298,7 +313,11 @@ function drawLast() {
   header(); legend();
 }
 
-const fmt = v => v == null ? "-" : v.toLocaleString("en-US", { minimumFractionDigits: v < 10 ? 4 : 2, maximumFractionDigits: v < 10 ? 4 : 2 });
+const fmt = v => {
+  if (v == null) return "-";
+  const d = state.dec != null ? state.dec : v < 10 ? 4 : 2;
+  return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+};
 
 function header() {
   const c = state.candles[state.candles.length - 1]; if (!c) return;
@@ -306,9 +325,13 @@ function header() {
   const prev = parseFloat(p.dataset.v || c.close);
   p.textContent = fmt(c.close); p.dataset.v = c.close;
   p.className = "price " + (c.close >= prev ? "up" : "down");
-  if (state.open24) {
+  const el = document.getElementById("chg");
+  if (state.market === "stock" && state.chgPct != null) {
+    const pct = state.chgPct;
+    el.textContent = (pct >= 0 ? "+" : "") + pct.toFixed(2) + "% (전일 대비)";
+    el.className = "chg " + (pct >= 0 ? "up" : "down");
+  } else if (state.market === "crypto" && state.open24) {
     const pct = (c.close / state.open24 - 1) * 100;
-    const el = document.getElementById("chg");
     el.textContent = (pct >= 0 ? "+" : "") + pct.toFixed(2) + "% (24h)";
     el.className = "chg " + (pct >= 0 ? "up" : "down");
   }
@@ -318,7 +341,7 @@ function header() {
   else if (s.k != null && s.k <= 20) badge = `<span class="badge" style="background:rgba(38,166,154,.2);color:var(--up)">과매도</span>`;
   document.getElementById("stochNow").innerHTML =
     `<span style="color:var(--k)">%K ${s.k?.toFixed(1) ?? "-"}</span> &nbsp;<span style="color:var(--d)">%D ${s.d?.toFixed(1) ?? "-"}</span> ${badge}`;
-  document.title = `${fmt(c.close)} ${state.symbol} · 비트겟`;
+  document.title = `${fmt(c.close)} ${label()} · ${state.market === "stock" ? "주식" : "비트겟"}`;
 }
 
 function legend(t) {
@@ -327,7 +350,7 @@ function legend(t) {
   const cls = c.close >= c.open ? "up" : "down";
   const [kp, ks, dp] = params();
   document.getElementById("legMain").innerHTML =
-    `${state.symbol} · ${state.tf} &nbsp; 시 <span class="${cls}">${fmt(c.open)}</span> 고 <span class="${cls}">${fmt(c.high)}</span>
+    `${esc(label())} · ${state.tf} &nbsp; 시 <span class="${cls}">${fmt(c.open)}</span> 고 <span class="${cls}">${fmt(c.high)}</span>
      저 <span class="${cls}">${fmt(c.low)}</span> 종 <span class="${cls}">${fmt(c.close)}</span>`;
   document.getElementById("legSub").innerHTML =
     `Stoch ${kp} ${ks} ${dp} &nbsp; <span style="color:var(--k)">${s.k?.toFixed(2) ?? "-"}</span> <span style="color:var(--d)">${s.d?.toFixed(2) ?? "-"}</span>`;
@@ -409,12 +432,21 @@ function connect() {
 }
 
 async function start() {
-  state.candles = []; stochCache = [];
+  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+  clearInterval(state.pingTimer); clearInterval(state.poll);
+  state.candles = []; stochCache = []; state.chgPct = null; state.open24 = null;
+  state.dec = state.market === "stock" && state.stock?.currency === "KRW" ? 0 : null;
+  document.getElementById("chg").textContent = "";
+  // 원화 주식은 가격축도 소수점 없이
+  candleS.applyOptions({ priceFormat: state.dec === 0 ? { type: "price", precision: 0, minMove: 1 } : { type: "price", precision: 2, minMove: 0.01 } });
+  document.getElementById("srcName").textContent = state.market === "stock"
+    ? `${state.stock.code} · ${state.stock.market}` : "비트겟 선물";
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
   rsiCache = []; macdCache = [];
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
   saveSettings();
+  if (state.market === "stock") { await stockStart(); return; }
   await loadHistory();
   connect();
 }
@@ -422,6 +454,7 @@ async function start() {
 // ---------- 입력 ----------
 function saveSettings() {
   try { localStorage.setItem(STORE, JSON.stringify({ symbol: state.symbol, tf: state.tf, p: params(),
+    market: state.market, stock: state.stock,
     ind: ["ri", "mf", "ms", "mg"].map(id => document.getElementById(id).value) })); } catch {}
 }
 const tfBox = document.getElementById("tfs");
@@ -430,11 +463,180 @@ TFS.forEach(([tf, label]) => {
   b.onclick = () => { state.tf = tf; start(); };
   tfBox.appendChild(b);
 });
-document.getElementById("sym").addEventListener("keydown", e => {
-  if (e.key !== "Enter") return;
-  state.symbol = e.target.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "BTCUSDT";
-  e.target.value = state.symbol; start(); resetAlerts();
+// ---------- 주식: 검색은 네이버 증권 자동완성, 시세·봉은 야후 파이낸스 ----------
+// 두 곳 다 브라우저에서 직접 부르는 것을 막아 두어서 중계 서버를 거친다.
+// PC에서 열면 serve_phone.py 의 /api, Vercel 주소에서 열면 그곳의 /api(github_page/api/*.js),
+// 깃허브 주소에서 열면 Vercel 의 /api 를 부른다.
+const STOCK_PROXY_REMOTE = "";   // Vercel 주소. 예) https://bitget-chart.vercel.app/api
+const PROXY = location.hostname.endsWith("github.io") ? STOCK_PROXY_REMOTE : "/api";
+// 화면 봉 → 야후 봉 단위, 받을 기간, 묶을 개수(4시간·3일은 야후에 없어서 1시간·일봉을 묶는다)
+const YTF = { "1m": ["1m", "5d"], "5m": ["5m", "60d"], "15m": ["15m", "60d"], "30m": ["30m", "60d"],
+              "1H": ["60m", "730d"], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1wk", "max"] };
+const YSHORT = { "1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "60m": "5d", "1d": "5d", "1wk": "1mo" };
+
+const esc = t => String(t).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const label = () => state.market === "stock" && state.stock ? state.stock.name : state.symbol;
+
+async function yahoo(interval, range) {
+  const r = await fetch(`${PROXY}/chart?symbol=${encodeURIComponent(state.symbol)}&interval=${interval}&range=${range}`);
+  if (!r.ok) throw new Error("시세 서버 응답 " + r.status);
+  const j = await r.json();
+  const res = j.chart?.result?.[0];
+  if (!res) throw new Error(j.chart?.error?.description || "시세 없음");
+  const q = res.indicators.quote[0], off = res.meta.gmtoffset || 0, out = [];
+  (res.timestamp || []).forEach((t, i) => {
+    if (q.close[i] == null || q.open[i] == null) return;
+    out.push({ time: t + TZ, _day: Math.floor((t + off) / 86400), open: q.open[i], high: q.high[i],
+               low: q.low[i], close: q.close[i], volume: q.volume[i] || 0 });
+  });
+  return { meta: res.meta, bars: out };
+}
+
+// n개씩 묶기. sameDay면 거래일이 바뀔 때 새로 시작 (4시간봉)
+function group(cs, n, sameDay) {
+  const out = []; let cur = null, cnt = 0;
+  for (const c of cs) {
+    if (!cur || cnt === n || (sameDay && c._day !== cur._day)) { cur = { ...c }; out.push(cur); cnt = 1; continue; }
+    cur.high = Math.max(cur.high, c.high); cur.low = Math.min(cur.low, c.low);
+    cur.close = c.close; cur.volume += c.volume; cnt++;
+  }
+  return out;
+}
+
+function stockMeta(meta) {
+  if (meta.regularMarketChangePercent != null) state.chgPct = meta.regularMarketChangePercent;
+  if (state.stock && meta.currency) state.stock.currency = meta.currency;
+}
+
+async function stockLoad(first) {
+  const [iv, range, n] = YTF[state.tf];
+  const sym = state.symbol, tf = state.tf;
+  try {
+    let bars, meta;
+    if (first || n) {
+      ({ meta, bars } = await yahoo(iv, range));
+      if (n) bars = group(bars, n, iv === "60m");
+    } else {
+      ({ meta, bars } = await yahoo(iv, YSHORT[iv]));
+    }
+    if (sym !== state.symbol || tf !== state.tf) return;   // 그사이 종목이나 봉을 바꿨으면 버린다
+    stockMeta(meta);
+    if (first || n) {
+      const grew = bars.length !== state.candles.length || bars[0]?.time !== state.candles[0]?.time;
+      state.candles = bars;
+      if (first || grew) { drawAll(); if (first) main.timeScale().scrollToRealTime(); } else drawLast();
+    } else {
+      let added = false;
+      for (const b of bars) {
+        const last = state.candles[state.candles.length - 1];
+        if (!last || b.time > last.time) { state.candles.push(b); added = true; }
+        else { const i = state.candles.findIndex(c => c.time === b.time); if (i >= 0) state.candles[i] = b; }
+      }
+      added ? drawAll() : drawLast();
+    }
+    const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    setStatus(`주식 · ${t} 갱신`, true);
+  } catch (e) {
+    console.warn("주식 시세 실패", e);
+    setStatus(PROXY ? "주식 시세를 못 받음" : "주식 중계 서버 미설정", false);
+  }
+}
+
+async function stockStart() {
+  setStatus("불러오는 중", false);
+  await stockLoad(true);
+  const iv = YTF[state.tf][0];
+  state.poll = setInterval(() => stockLoad(false), iv === "1m" || iv === "5m" ? 15000 : iv === "1d" || iv === "1wk" ? 60000 : 30000);
+}
+
+// ---------- 검색 상자 ----------
+const symIn = document.getElementById("sym"), symList = document.getElementById("symList");
+let symItems = [], symSel = 0, symTimer = null, symSeq = 0;
+
+function pickCoin(sym) {
+  state.market = "crypto"; state.stock = null; state.symbol = sym;
+  symIn.value = sym; closeList(); symIn.blur(); start(); resetAlerts();
+}
+function pickStock(it) {
+  state.market = "stock"; state.symbol = it.y;
+  state.stock = { y: it.y, name: it.name, code: it.code, market: it.market, currency: it.currency };
+  symIn.value = it.name; closeList(); symIn.blur(); start(); resetAlerts();
+}
+function closeList() { symList.hidden = true; symItems = []; }
+
+function toItem(x) {
+  if (x.category && x.category !== "stock") return null;
+  if (x.nationCode === "KOR") {
+    return { y: x.code + (x.typeCode === "KOSDAQ" ? ".KQ" : ".KS"), name: x.name, code: x.code,
+             market: x.typeName || x.typeCode, currency: "KRW" };
+  }
+  if (x.nationCode === "USA") {
+    return { y: x.code.replace(/\./g, "-"), name: x.name, code: x.code, market: x.typeName || x.typeCode, currency: "USD" };
+  }
+  return null;
+}
+
+function renderList(items, note) {
+  symItems = items; symSel = 0; symList.innerHTML = "";
+  items.forEach((it, i) => {
+    const b = document.createElement("button"); b.type = "button";
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = it.coin ? it.coin : it.name;
+    const cd = document.createElement("span"); cd.className = "cd";
+    cd.textContent = it.coin ? "코인 · 비트겟 선물" : `${it.code} · ${it.market}`;
+    b.append(nm, cd);
+    b.onmousedown = e => e.preventDefault();   // 입력칸 포커스가 먼저 빠지지 않게
+    b.onclick = () => it.coin ? pickCoin(it.coin) : pickStock(it);
+    if (i === 0) b.classList.add("sel");
+    symList.appendChild(b);
+  });
+  if (note) { const d = document.createElement("div"); d.className = "empty"; d.textContent = note; symList.appendChild(d); }
+  symList.hidden = !items.length && !note;
+}
+
+async function search(q) {
+  const seq = ++symSeq, ascii = /^[A-Za-z0-9]+$/.test(q), up = q.toUpperCase();
+  const coin = ascii ? (up.endsWith("USDT") ? up : up + "USDT") : null;
+  if (coin && up.endsWith("USDT")) { renderList([{ coin }]); return; }
+  let items = [], note = "";
+  if (!PROXY) note = "주식 검색은 중계 서버를 연결한 뒤 됩니다";
+  else {
+    try {
+      const j = await (await fetch(`${PROXY}/search?q=${encodeURIComponent(q)}`)).json();
+      items = (j.items || []).map(toItem).filter(Boolean).slice(0, 12);
+      if (!items.length) note = "국내·미국 주식에서 찾지 못했습니다";
+    } catch { note = "검색 서버에 연결하지 못했습니다"; }
+  }
+  if (seq !== symSeq) return;   // 더 늦게 친 글자의 결과만 보여 준다
+  if (coin) items.push({ coin });
+  renderList(items, note);
+}
+
+symIn.addEventListener("focus", () => setTimeout(() => symIn.select(), 0));   // 휴대폰에서도 전체 선택되게
+symIn.addEventListener("input", () => {
+  clearTimeout(symTimer);
+  const q = symIn.value.trim();
+  if (!q) { closeList(); return; }
+  symTimer = setTimeout(() => search(q), 250);
 });
+symIn.addEventListener("keydown", e => {
+  const btns = symList.querySelectorAll("button");
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!btns.length) return;
+    e.preventDefault();
+    symSel = (symSel + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+    btns.forEach((b, i) => b.classList.toggle("sel", i === symSel));
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    if (symItems.length) { const it = symItems[symSel]; it.coin ? pickCoin(it.coin) : pickStock(it); }
+    else {
+      const q = symIn.value.trim();
+      if (/^[A-Za-z0-9]+$/.test(q) && q.toUpperCase().endsWith("USDT")) pickCoin(q.toUpperCase());
+      else if (q) search(q);
+    }
+  } else if (e.key === "Escape") { closeList(); symIn.value = label(); symIn.blur(); }
+});
+symIn.addEventListener("blur", () => setTimeout(() => { closeList(); if (!symIn.value.trim()) symIn.value = label(); }, 150));
+
 ["pk", "ps", "pd", "ri", "mf", "ms", "mg"].forEach(id => document.getElementById(id).addEventListener("change", () => {
   drawAll();
   saveSettings();
@@ -444,7 +646,8 @@ try {
   const saved = JSON.parse(localStorage.getItem(STORE) || "null");
   if (saved) {
     state.symbol = saved.symbol || state.symbol; state.tf = saved.tf || state.tf;
-    document.getElementById("sym").value = state.symbol;
+    if (saved.market === "stock" && saved.stock) { state.market = "stock"; state.stock = saved.stock; }
+    document.getElementById("sym").value = label();
     if (saved.p) ["pk", "ps", "pd"].forEach((id, i) => document.getElementById(id).value = saved.p[i]);
     if (saved.ind) ["ri", "mf", "ms", "mg"].forEach((id, i) => document.getElementById(id).value = saved.ind[i]);
   }
@@ -564,6 +767,7 @@ function resetAlerts() { alertNow = null; renderChips(); checkAlerts(); }
 
 function renderChips() {
   const a = document.getElementById("sigState"), b = document.getElementById("sigVals");
+  if (state.market !== "crypto") { a.textContent = "주식은 알림 규칙 없음 (코인만)"; a.className = "chip"; b.textContent = "-"; return; }
   if (!alertNow) { a.textContent = "신호 계산 중"; a.className = "chip"; b.textContent = "-"; return; }
   const [t, cls] = stateText(alertNow.closed);
   a.textContent = t; a.className = "chip" + (cls ? " " + cls : "");
@@ -615,6 +819,7 @@ function notify(sym, ev, pre) {
 
 let checking = false;
 async function checkAlerts() {
+  if (state.market !== "crypto") { alertNow = null; renderChips(); return; }
   if (checking) return; checking = true;
   const sym = state.symbol;
   try {
