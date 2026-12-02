@@ -371,14 +371,63 @@ function setStatus(text, live) {
   document.getElementById("dot").className = "dot" + (live ? " live" : "");
 }
 
+// 일봉·3일봉·주봉은 비트겟이 한 번에 90일치(일봉 90개, 3일봉 30개, 주봉 13개)만 줘서
+// 과거 구간을 나눠 여러 번 받아 이어 붙인다. 구간끼리 10일씩 겹치게 받아 빠지는 봉이 없게 한다.
+// 분·시간봉은 1000개에 200개씩 몇 번 더 붙인다.
+const HIST_PAGES = { "1D": 18, "3D": 32, "1W": 45 };   // 80일 × 쪽수 ≈ 일봉 4년, 3일봉 7년, 주봉 10년(상장 이후까지만)
+const MORE_PAGES = 3;                                   // 분·시간봉: 200개 × 3번 더
+
+async function bgCandles(path, extra) {
+  const u = `https://api.bitget.com/api/v2/mix/market/${path}?symbol=${state.symbol}&productType=USDT-FUTURES` +
+            `&granularity=${state.tf}&${extra}`;
+  for (let attempt = 0; ; attempt++) {   // 너무 자주 부르면 가끔 거절하므로 두 번까지 다시 시도
+    try {
+      const j = await (await fetch(u)).json();
+      if (j.code !== "00000") throw new Error(j.msg);
+      return j.data || [];
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+}
+
 async function loadHistory() {
-  // REST로 과거 봉 1000개 (CORS로 막히면 웹소켓 스냅샷으로 대체)
+  const sym = state.symbol, tf = state.tf;
   try {
-    const u = `https://api.bitget.com/api/v2/mix/market/candles?symbol=${state.symbol}&productType=USDT-FUTURES&granularity=${state.tf}&limit=1000`;
-    const j = await (await fetch(u)).json();
-    if (j.code !== "00000") throw new Error(j.msg);
-    state.candles = j.data.map(toCandle).sort((a, b) => a.time - b.time);
-    drawAll(); main.timeScale().scrollToRealTime();
+    const m = new Map();
+    const add = rows => rows.forEach(r => m.set(+r[0], r));
+    add(await bgCandles("candles", "limit=1000"));
+    const oldest = () => Math.min(...m.keys());
+    const show = () => { state.candles = [...m.values()].map(toCandle).sort((a, b) => a.time - b.time); };
+    if (sym !== state.symbol || tf !== state.tf) return false;
+    show(); drawAll(); main.timeScale().scrollToRealTime();   // 최근 봉부터 먼저 보여 준다
+    if (HIST_PAGES[tf]) {
+      const step = 80 * 86400000, top = oldest();
+      for (let k = 0; k < HIST_PAGES[tf]; k += 4) {
+        const ends = [];
+        for (let i = k; i < Math.min(k + 4, HIST_PAGES[tf]); i++) ends.push(top - i * step);
+        const pages = await Promise.all(ends.map(e => bgCandles("history-candles", `endTime=${e}&limit=200`).catch(() => null)));
+        if (sym !== state.symbol || tf !== state.tf) return false;
+        pages.forEach(p => p && add(p));
+        if (pages.every(p => p && p.length === 0)) break;   // 상장 전 구간까지 왔다
+      }
+    } else {
+      for (let i = 0; i < MORE_PAGES; i++) {
+        const before = m.size;
+        add(await bgCandles("history-candles", `endTime=${oldest()}&limit=200`).catch(() => []));
+        if (m.size === before) break;
+      }
+    }
+    if (sym !== state.symbol || tf !== state.tf) return false;   // 받는 사이 종목이나 봉을 바꿨으면 버린다
+    // 과거 봉을 앞에 붙여도 보고 있던 화면 위치는 그대로 둔다
+    const before = state.candles.length, view = main.timeScale().getVisibleLogicalRange();
+    show();
+    const added = state.candles.length - before;
+    if (added > 0) {
+      drawAll();
+      if (view) main.timeScale().setVisibleLogicalRange({ from: view.from + added, to: view.to + added });
+    }
     return true;
   } catch (e) { console.warn("REST 실패, 스냅샷 사용:", e); return false; }
 }
