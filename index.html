@@ -88,6 +88,8 @@
   .syncBtn.on { color:var(--up); border-color:var(--up); }
   .syncBtn.err { color:var(--down); border-color:var(--down); }
   #cfgBtn { display:none; }
+  .paneBtns { position:absolute; top:4px; right:88px; z-index:4; display:flex; gap:4px; }
+  .paneBtns button { padding:1px 7px; font-size:12px; color:var(--muted); background:var(--panel); cursor:pointer; }
   .paneCfg { position:absolute; top:4px; right:88px; z-index:4; padding:1px 7px; font-size:12px; color:var(--muted);
              background:var(--panel); cursor:pointer; }
   #rsCfg { position:fixed; right:12px; bottom:12px; z-index:40; width:300px; max-height:80vh; overflow:auto;
@@ -146,7 +148,7 @@
 </header>
 <div id="favBar"></div>
 <div id="wrap">
-  <div id="main"><div class="legend" id="legMain"></div><button id="ictCfgBtn" class="paneCfg" title="ICT 갭·불균형 설정">ICT ⚙</button></div>
+  <div id="main"><div class="legend" id="legMain"></div><div class="paneBtns"><button id="fitBtn" title="가격축을 지금 종목에 맞게 자동으로 맞추고 최근 봉으로 이동">⤢ 자동</button><button id="ictCfgBtn" title="ICT 갭·불균형 설정">ICT ⚙</button></div></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
   <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
   <div id="rsPane" class="pane"><div class="legend" id="legRs"></div><button id="rsCfgBtn" class="paneCfg" title="RSI+Stoch 설정">⚙</button></div>
@@ -731,6 +733,18 @@ function ictSave() {
 document.getElementById("ictCfgBtn").onclick = () =>
   toggleCfg("ict", () => buildCfg("ICT 갭·불균형 설정", ICT_FIELDS, () => ict, ICT_DEF, v => { ict = v; }, ictSave));
 
+// ---------- 자동 맞춤 ----------
+// 가격축을 손으로 끌어 늘리거나 줄이면 자동 맞춤이 꺼진다. 종목·봉을 바꾸거나 ⤢ 자동을 누르면 다시 켠다.
+function autoFit(time) {
+  [main, sub, rsiC, rsC, macdC].forEach(c => c.priceScale("right").applyOptions({ autoScale: true }));
+  main.priceScale("vol").applyOptions({ autoScale: true });
+  // 창끼리 시간축을 서로 맞추므로, 하나만 바꾸면 다른 창이 예전 위치로 되돌린다. 모두 함께 되돌린다
+  // scrollToRealTime 은 움직이는 도중 창 맞추기에 끊기므로 애니메이션 없이 모든 창을 함께 옮긴다
+  if (!time) return;
+  [main, sub, rsiC, rsC, macdC].forEach(c => { c.timeScale().resetTimeScale(); c.timeScale().scrollToPosition(6, false); });
+}
+document.getElementById("fitBtn").onclick = () => autoFit(true);
+
 // 모든 차트의 시간축과 십자선 맞추기
 const PANES = [
   { chart: main, series: candleS, val: t => byTime(t)?.close },
@@ -1066,6 +1080,7 @@ async function start() {
     ? `${state.stock.code} · ${state.stock.market}` : "비트겟 선물";
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
   rsiCache = []; macdCache = []; rsReset(); ictUpdate();
+  autoFit(true);   // 새 종목·봉은 가격대가 달라서 축을 다시 자동으로
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
   saveSettings();
