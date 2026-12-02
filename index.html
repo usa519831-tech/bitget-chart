@@ -611,7 +611,10 @@ async function search(q) {
   renderList(items, note);
 }
 
-symIn.addEventListener("focus", () => setTimeout(() => symIn.select(), 0));   // 휴대폰에서도 전체 선택되게
+// 칸을 누르면 기존 이름이 전체 선택돼서 바로 새로 칠 수 있게 (클릭의 마우스 떼기가 선택을 풀어서 click에서도 한 번 더)
+let symJustFocused = false;
+symIn.addEventListener("focus", () => { symJustFocused = true; symIn.select(); });
+symIn.addEventListener("click", () => { if (symJustFocused) symIn.select(); symJustFocused = false; });
 symIn.addEventListener("input", () => {
   clearTimeout(symTimer);
   const q = symIn.value.trim();
