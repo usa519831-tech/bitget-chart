@@ -70,7 +70,10 @@
   #favBar .fn { font-weight:600; }
   #favBar .fp { color:var(--muted); font-size:12px; }
   #favBar .fc { font-size:12px; }
-  .favEmpty { color:var(--muted); font-size:12px; white-space:nowrap; }
+  .favEmpty { color:var(--muted); font-size:12px; white-space:nowrap; align-self:center; }
+  .syncBtn { flex:none; padding:4px 9px; border-radius:14px; font-size:12px; color:var(--muted); background:transparent; cursor:pointer; }
+  .syncBtn.on { color:var(--up); border-color:var(--up); }
+  .syncBtn.err { color:var(--down); border-color:var(--down); }
   #cfgBtn { display:none; }
   @media (max-width:640px) {
     header { gap:6px 8px; padding:6px 8px; }
@@ -922,17 +925,79 @@ document.getElementById("alertBtn").onclick = async () => {
 };
 
 // ---------- 즐겨찾기 ----------
-// ☆ 버튼으로 지금 보는 코인·종목을 넣고 뺀다. 이 기기(브라우저)에만 저장된다.
-const FAV_STORE = "bg-favs";
-let favs = [];
-try { favs = JSON.parse(localStorage.getItem(FAV_STORE) || "[]"); } catch {}
+// ☆ 버튼으로 지금 보는 코인·종목을 넣고 뺀다. 이 기기에 저장하고,
+// ☁ 동기화 코드를 넣은 기기끼리는 Vercel 저장소(api/favs.js)로 같은 목록을 맞춘다.
+const FAV_STORE = "bg-favs", FAV_T = "bg-favs-t", SYNC_ID = "bg-sync-id";
+const FAV_API = "https://bitget-chart.vercel.app/api/favs";
+let favs = [], favT = 0, syncId = "";
+try {
+  favs = JSON.parse(localStorage.getItem(FAV_STORE) || "[]");
+  favT = +(localStorage.getItem(FAV_T) || 0);
+  syncId = localStorage.getItem(SYNC_ID) || "";
+} catch {}
 const favQuotes = {};   // key → { px, pct, dec }
 
 const curKey = () => state.market === "stock" ? "stock:" + state.symbol : "crypto:" + state.symbol;
 const favKey = f => f.market === "stock" ? "stock:" + f.stock.y : "crypto:" + f.symbol;
 const favName = f => f.market === "stock" ? f.stock.name : f.symbol.replace(/USDT$/, "");
 
-function saveFavs() { try { localStorage.setItem(FAV_STORE, JSON.stringify(favs)); } catch {} }
+function saveFavs() {
+  try { localStorage.setItem(FAV_STORE, JSON.stringify(favs)); localStorage.setItem(FAV_T, String(favT)); } catch {}
+}
+
+// ---------- 즐겨찾기 동기화 ----------
+let syncState = "";   // "", "ok", "err"
+async function pushFavs() {
+  if (!syncId) return;
+  try {
+    const r = await fetch(`${FAV_API}?id=${syncId}`, { method: "POST", headers: { "Content-Type": "text/plain" },
+                                                       body: JSON.stringify({ favs, t: favT }) });
+    syncState = r.ok ? "ok" : "err";
+  } catch { syncState = "err"; }
+  renderSyncBtn();
+}
+async function pullFavs() {
+  if (!syncId) return;
+  try {
+    const r = await fetch(`${FAV_API}?id=${syncId}`, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    syncState = "ok";
+    if (d.t > favT) { favs = d.favs; favT = d.t; saveFavs(); renderFavs(); refreshFavQuotes(); }
+    else if (d.t < favT) pushFavs();
+  } catch { syncState = "err"; }
+  renderSyncBtn();
+}
+async function linkSync() {
+  if (syncId) {
+    if (confirm("이 기기의 즐겨찾기 동기화를 끊을까요? (지금 목록은 이 기기에 그대로 남습니다)")) {
+      syncId = ""; syncState = "";
+      try { localStorage.removeItem(SYNC_ID); } catch {}
+      renderSyncBtn();
+    }
+    return;
+  }
+  const code = (prompt("휴대폰과 PC에 같은 동기화 코드를 넣으세요.\n남이 짐작하기 어려운 말로 6자 이상 (예: 내별명+숫자)") || "").trim();
+  if (!code) return;
+  if (code.length < 6) { alert("6자 이상으로 넣어 주세요"); return; }
+  if (!crypto.subtle) { alert("이 주소(http)에서는 동기화를 쓸 수 없습니다. https 깃허브 주소에서 해 주세요"); return; }
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("bitget-chart-favs:" + code));
+  syncId = [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("");
+  try { localStorage.setItem(SYNC_ID, syncId); } catch {}
+  // 처음 연결: 저장소 목록 + 이 기기에만 있던 종목을 합친다
+  try {
+    const d = await (await fetch(`${FAV_API}?id=${syncId}`, { cache: "no-store" })).json();
+    const keys = new Set((d.favs || []).map(favKey));
+    favs = [...(d.favs || []), ...favs.filter(f => !keys.has(favKey(f)))];
+  } catch {}
+  favT = Date.now(); saveFavs(); renderFavs(); refreshFavQuotes(); pushFavs();
+}
+function renderSyncBtn() {
+  const b = document.getElementById("syncBtn"); if (!b) return;
+  b.textContent = !syncId ? "☁ 동기화" : syncState === "err" ? "☁ 동기화 오류" : "☁ 동기화됨";
+  b.className = "syncBtn" + (syncId ? (syncState === "err" ? " err" : " on") : "");
+  b.title = syncId ? "휴대폰·PC 즐겨찾기를 맞추는 중. 누르면 동기화를 끊습니다" : "동기화 코드를 넣으면 휴대폰과 PC 즐겨찾기가 같아집니다";
+}
 
 function toggleFav() {
   const k = curKey(), i = favs.findIndex(f => favKey(f) === k);
@@ -941,7 +1006,7 @@ function toggleFav() {
     favs.push(state.market === "stock" ? { market: "stock", stock: { ...state.stock } } : { market: "crypto", symbol: state.symbol });
     refreshFavQuotes();
   }
-  saveFavs(); renderFavs();
+  favT = Date.now(); saveFavs(); renderFavs(); pushFavs();
 }
 
 function renderFavs() {
@@ -951,10 +1016,11 @@ function renderFavs() {
   btn.title = on ? "즐겨찾기에서 빼기" : "즐겨찾기에 넣기";
   const bar = document.getElementById("favBar");
   bar.innerHTML = "";
+  const sb = document.createElement("button"); sb.type = "button"; sb.id = "syncBtn"; sb.onclick = linkSync;
   if (!favs.length) {
     const d = document.createElement("span"); d.className = "favEmpty";
     d.textContent = "☆을 누르면 지금 보는 코인·종목이 여기 즐겨찾기로 들어갑니다";
-    bar.appendChild(d); return;
+    bar.append(sb, d); renderSyncBtn(); return;
   }
   favs.forEach(f => {
     const k = favKey(f), q = favQuotes[k];
@@ -971,6 +1037,7 @@ function renderFavs() {
     b.onclick = () => f.market === "stock" ? pickStock(f.stock) : pickCoin(f.symbol);
     bar.appendChild(b);
   });
+  bar.appendChild(sb); renderSyncBtn();
   bar.querySelector(".cur")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
@@ -1005,9 +1072,9 @@ async function refreshFavQuotes() {
 }
 
 document.getElementById("favBtn").onclick = toggleFav;
-setInterval(refreshFavQuotes, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshFavQuotes(); });
-renderFavs(); refreshFavQuotes();
+setInterval(() => { pullFavs(); refreshFavQuotes(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { pullFavs(); refreshFavQuotes(); } });
+renderFavs(); pullFavs(); refreshFavQuotes();
 
 document.getElementById("cfgBtn").onclick = () => document.querySelector("header").classList.toggle("cfg");
 // 휴대폰은 화면이 꺼지거나 다른 앱으로 가면 타이머가 멈추므로, 돌아오면 바로 다시 확인한다

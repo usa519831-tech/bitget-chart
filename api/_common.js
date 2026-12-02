@@ -1,5 +1,5 @@
-// 깃허브 주소의 차트가 이 중계 함수를 부를 수 있게 허락한다 (다른 사이트는 허락하지 않음)
-const ALLOW = ["https://usa519831-tech.github.io"];
+// 깃허브 주소와 PC에서 연 차트만 이 함수들을 부를 수 있게 허락한다 (다른 사이트는 허락하지 않음)
+const ALLOW = ["https://usa519831-tech.github.io", "http://localhost:8766", "http://127.0.0.1:8766"];
 
 export function cors(req, res) {
   const origin = req.headers.origin || "";
