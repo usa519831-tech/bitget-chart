@@ -59,6 +59,18 @@
   #symList .cd { color:var(--muted); font-size:12px; margin-left:auto; white-space:nowrap; }
   #symList .empty { padding:10px; color:var(--muted); }
   .src { color:var(--muted); font-size:12px; }
+  #favBtn { font-size:16px; line-height:1; padding:4px 8px; color:var(--muted); }
+  #favBtn.on { color:#f0b90b; border-color:#f0b90b; }
+  #favBar { display:flex; gap:6px; overflow-x:auto; padding:6px 12px; border-bottom:1px solid var(--line);
+            background:var(--bg); scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+  #favBar::-webkit-scrollbar { display:none; }
+  #favBar .fav { flex:none; display:flex; gap:6px; align-items:baseline; padding:4px 9px; border-radius:14px;
+            background:var(--panel); cursor:pointer; font-variant-numeric:tabular-nums; }
+  #favBar .fav.cur { border-color:#f0b90b; }
+  #favBar .fn { font-weight:600; }
+  #favBar .fp { color:var(--muted); font-size:12px; }
+  #favBar .fc { font-size:12px; }
+  .favEmpty { color:var(--muted); font-size:12px; white-space:nowrap; }
   #cfgBtn { display:none; }
   @media (max-width:640px) {
     header { gap:6px 8px; padding:6px 8px; }
@@ -79,6 +91,7 @@
 <header>
   <span class="symbox"><input class="sym" id="sym" value="BTCUSDT" autocomplete="off" placeholder="코인·종목 검색"
     title="코인: BTCUSDT처럼 입력 / 주식: 삼성전자, 005930, 애플, TSLA처럼 입력"><div id="symList" hidden></div></span>
+  <button id="favBtn" title="즐겨찾기에 넣기">☆</button>
   <span class="src" id="srcName"></span>
   <div class="tfs" id="tfs"></div>
   <span class="price" id="price">-</span>
@@ -101,6 +114,7 @@
   <button id="alertBtn" title="소리와 윈도우 알림을 켭니다">🔔 알림 켜기</button>
   <span class="status"><span class="dot" id="dot"></span><span id="status">연결 중</span></span>
 </header>
+<div id="favBar"></div>
 <div id="wrap">
   <div id="main"><div class="legend" id="legMain"></div></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
@@ -495,6 +509,7 @@ async function start() {
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
   saveSettings();
+  if (typeof renderFavs === "function") renderFavs();
   if (state.market === "stock") { await stockStart(); return; }
   await loadHistory();
   connect();
@@ -905,6 +920,94 @@ document.getElementById("alertBtn").onclick = async () => {
   updateAlertBtn(); beep(1);
   toast(`<b>알림이 켜졌습니다</b><br>매수: 9,3,3 1차→2차 + RSI 50 위<br>매도: 일봉 5,3,3 %K 또는 RSI 50 아래<br><small>이 창을 열어 두면 1분마다 확인합니다</small>`);
 };
+
+// ---------- 즐겨찾기 ----------
+// ☆ 버튼으로 지금 보는 코인·종목을 넣고 뺀다. 이 기기(브라우저)에만 저장된다.
+const FAV_STORE = "bg-favs";
+let favs = [];
+try { favs = JSON.parse(localStorage.getItem(FAV_STORE) || "[]"); } catch {}
+const favQuotes = {};   // key → { px, pct, dec }
+
+const curKey = () => state.market === "stock" ? "stock:" + state.symbol : "crypto:" + state.symbol;
+const favKey = f => f.market === "stock" ? "stock:" + f.stock.y : "crypto:" + f.symbol;
+const favName = f => f.market === "stock" ? f.stock.name : f.symbol.replace(/USDT$/, "");
+
+function saveFavs() { try { localStorage.setItem(FAV_STORE, JSON.stringify(favs)); } catch {} }
+
+function toggleFav() {
+  const k = curKey(), i = favs.findIndex(f => favKey(f) === k);
+  if (i >= 0) favs.splice(i, 1);
+  else {
+    favs.push(state.market === "stock" ? { market: "stock", stock: { ...state.stock } } : { market: "crypto", symbol: state.symbol });
+    refreshFavQuotes();
+  }
+  saveFavs(); renderFavs();
+}
+
+function renderFavs() {
+  const on = favs.some(f => favKey(f) === curKey());
+  const btn = document.getElementById("favBtn");
+  btn.textContent = on ? "★" : "☆"; btn.classList.toggle("on", on);
+  btn.title = on ? "즐겨찾기에서 빼기" : "즐겨찾기에 넣기";
+  const bar = document.getElementById("favBar");
+  bar.innerHTML = "";
+  if (!favs.length) {
+    const d = document.createElement("span"); d.className = "favEmpty";
+    d.textContent = "☆을 누르면 지금 보는 코인·종목이 여기 즐겨찾기로 들어갑니다";
+    bar.appendChild(d); return;
+  }
+  favs.forEach(f => {
+    const k = favKey(f), q = favQuotes[k];
+    const b = document.createElement("button"); b.type = "button"; b.className = "fav" + (k === curKey() ? " cur" : "");
+    const nm = document.createElement("span"); nm.className = "fn"; nm.textContent = favName(f);
+    b.appendChild(nm);
+    if (q) {
+      const px = document.createElement("span"); px.className = "fp";
+      px.textContent = q.px.toLocaleString("en-US", { maximumFractionDigits: q.dec, minimumFractionDigits: q.dec });
+      const pc = document.createElement("span"); pc.className = "fc " + (q.pct >= 0 ? "up" : "down");
+      pc.textContent = (q.pct >= 0 ? "+" : "") + q.pct.toFixed(2) + "%";
+      b.append(px, pc);
+    }
+    b.onclick = () => f.market === "stock" ? pickStock(f.stock) : pickCoin(f.symbol);
+    bar.appendChild(b);
+  });
+  bar.querySelector(".cur")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// 즐겨찾기 가격·등락률: 코인은 비트겟 전체 시세 한 번(24시간 대비), 주식은 종목마다 한 번(전일 대비)
+let favBusy = false;
+async function refreshFavQuotes() {
+  if (favBusy || !favs.length || document.hidden) return;
+  favBusy = true;
+  try {
+    if (favs.some(f => f.market === "crypto")) {
+      try {
+        const j = await (await fetch("https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES")).json();
+        const m = new Map((j.data || []).map(t => [t.symbol, t]));
+        favs.filter(f => f.market === "crypto").forEach(f => {
+          const t = m.get(f.symbol); if (!t) return;
+          const px = +t.lastPr;
+          favQuotes[favKey(f)] = { px, pct: +t.change24h * 100, dec: px < 10 ? 4 : 2 };
+        });
+      } catch {}
+    }
+    if (PROXY) {
+      await Promise.all(favs.filter(f => f.market === "stock").map(async f => {
+        try {
+          const j = await (await fetch(`${PROXY}/chart?symbol=${encodeURIComponent(f.stock.y)}&interval=1d&range=5d`)).json();
+          const meta = j.chart.result[0].meta;
+          favQuotes[favKey(f)] = { px: meta.regularMarketPrice, pct: meta.regularMarketChangePercent ?? 0,
+                                   dec: meta.currency === "KRW" ? 0 : 2 };
+        } catch {}
+      }));
+    }
+  } finally { favBusy = false; renderFavs(); }
+}
+
+document.getElementById("favBtn").onclick = toggleFav;
+setInterval(refreshFavQuotes, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshFavQuotes(); });
+renderFavs(); refreshFavQuotes();
 
 document.getElementById("cfgBtn").onclick = () => document.querySelector("header").classList.toggle("cfg");
 // 휴대폰은 화면이 꺼지거나 다른 앱으로 가면 타이머가 멈추므로, 돌아오면 바로 다시 확인한다
