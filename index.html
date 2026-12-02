@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>비트겟 실시간 차트</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root { --bg:#131722; --panel:#1e222d; --line:#2a2e39; --text:#d1d4dc; --muted:#787b86;
+          --up:#26a69a; --down:#ef5350; --k:#2962ff; --d:#ff6d00; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font-family: -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; font-size:13px; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:8px 12px;
+           border-bottom:1px solid var(--line); background:var(--panel); }
+  input, select, button { background:var(--bg); color:var(--text); border:1px solid var(--line);
+           border-radius:4px; padding:5px 8px; font:inherit; }
+  input.sym { width:110px; text-transform:uppercase; }
+  input.num { width:44px; text-align:center; }
+  .tfs { display:flex; gap:2px; }
+  .tfs button { border:none; background:transparent; color:var(--muted); padding:5px 7px; cursor:pointer; }
+  .tfs button.on { color:var(--text); background:var(--line); }
+  .price { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .chg { font-variant-numeric:tabular-nums; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .grp { display:flex; align-items:center; gap:4px; color:var(--muted); }
+  .stoch { font-variant-numeric:tabular-nums; }
+  .badge { padding:2px 6px; border-radius:3px; font-size:12px; }
+  .status { margin-left:auto; color:var(--muted); font-size:12px; }
+  .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--muted); margin-right:5px; }
+  .dot.live { background:var(--up); }
+  #wrap { flex:1; display:flex; flex-direction:column; min-height:0; }
+  #main { flex:3; min-height:0; position:relative; }
+  .pane { flex:1; min-height:90px; border-top:1px solid var(--line); position:relative; }
+  #macdPane { flex:1.2; }
+  :root { --rsi:#ab47bc; }
+  .chip { padding:3px 7px; border-radius:4px; background:var(--bg); border:1px solid var(--line);
+          font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted); }
+  .chip.on { border-color:var(--up); color:var(--up); }
+  .chip.wait { border-color:#f0b90b; color:#f0b90b; }
+  .toast.sell { border-color:var(--down); border-left-color:var(--down); }
+  #alertBtn.on { border-color:var(--up); color:var(--up); }
+  #toasts { position:fixed; right:14px; bottom:14px; z-index:10; display:flex; flex-direction:column; gap:8px;
+            max-width:min(360px, calc(100vw - 28px)); }
+  .toast { background:var(--panel); border:1px solid var(--up); border-left:4px solid var(--up); border-radius:6px;
+           padding:10px 12px; box-shadow:0 6px 20px rgba(0,0,0,.4); cursor:pointer; line-height:1.5; }
+  .toast b { font-size:14px; }
+  .toast small { color:var(--muted); }
+  #cfgBtn { display:none; }
+  @media (max-width:640px) {
+    header { gap:6px 8px; padding:6px 8px; }
+    header .grp, header .stoch { display:none; }
+    header.cfg .grp, header.cfg .stoch { display:flex; }
+    #cfgBtn { display:inline-block; }
+    .price { font-size:17px; }
+    .tfs button { padding:5px 5px; }
+    #main { flex:2.2; }
+    .pane { min-height:70px; }
+    #toasts { right:8px; left:8px; bottom:8px; max-width:none; }
+  }
+  .legend { position:absolute; left:10px; top:6px; z-index:3; pointer-events:none;
+            font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <input class="sym" id="sym" value="BTCUSDT" title="심볼 입력 후 Enter">
+  <div class="tfs" id="tfs"></div>
+  <span class="price" id="price">-</span>
+  <span class="chg" id="chg"></span>
+  <span class="grp">Stoch
+    <input class="num" id="pk" value="9" title="%K 기간">
+    <input class="num" id="ps" value="1" title="%K 평활">
+    <input class="num" id="pd" value="3" title="%D 기간">
+  </span>
+  <span class="stoch" id="stochNow"></span>
+  <span class="grp">RSI <input class="num" id="ri" value="14" title="RSI 기간"></span>
+  <span class="grp">MACD
+    <input class="num" id="mf" value="12" title="빠른 EMA">
+    <input class="num" id="ms" value="26" title="느린 EMA">
+    <input class="num" id="mg" value="9" title="시그널">
+  </span>
+  <span class="chip" id="sigState" title="매수: 9,3,3 1차(일봉 %K 50 돌파)→2차(3일봉 %K 50 돌파) + RSI 50 위 / 매도: 일봉 5,3,3 %K 또는 RSI가 50 아래">신호 계산 중</span>
+  <span class="chip" id="sigVals" title="진행 중인 봉 기준 실시간 값. 신호는 일봉 마감(한국시간 오전 1시) 종가로 확정">-</span>
+  <button id="cfgBtn" title="지표 설정 열기/닫기">⚙ 설정</button>
+  <button id="alertBtn" title="소리와 윈도우 알림을 켭니다">🔔 알림 켜기</button>
+  <span class="status"><span class="dot" id="dot"></span><span id="status">연결 중</span></span>
+</header>
+<div id="wrap">
+  <div id="main"><div class="legend" id="legMain"></div></div>
+  <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
+  <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
+  <div id="macdPane" class="pane"><div class="legend" id="legMacd"></div></div>
+</div>
+<div id="toasts"></div>
+
+<script>
+const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
+const STORE = "bg-chart-v2";
+const TZ = -new Date().getTimezoneOffset() * 60;   // 차트를 내 컴퓨터 시간으로 표시
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+let state = { symbol: "BTCUSDT", tf: "1m", candles: [], ws: null, pingTimer: null, open24: null };
+
+// ---------- 차트 ----------
+const baseOpts = {
+  layout: { background: { color: css("--bg") }, textColor: css("--text"), fontSize: 12 },
+  grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } },
+  rightPriceScale: { borderColor: css("--line"), minimumWidth: 80 },
+  timeScale: { borderColor: css("--line"), timeVisible: true, secondsVisible: false, rightOffset: 6 },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  autoSize: true,
+};
+// 시간축 글자는 맨 아래(MACD) 차트에만 표시
+const hiddenTime = { ...baseOpts, timeScale: { ...baseOpts.timeScale, visible: false } };
+const main = LightweightCharts.createChart(document.getElementById("main"), hiddenTime);
+const sub = LightweightCharts.createChart(document.getElementById("sub"), hiddenTime);
+const rsiC = LightweightCharts.createChart(document.getElementById("rsiPane"), hiddenTime);
+const macdC = LightweightCharts.createChart(document.getElementById("macdPane"), baseOpts);
+const candleS = main.addCandlestickSeries({
+  upColor: css("--up"), downColor: css("--down"), borderVisible: false,
+  wickUpColor: css("--up"), wickDownColor: css("--down"),
+});
+const volS = main.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
+main.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+candleS.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.2 } });
+
+const kS = sub.addLineSeries({ color: css("--k"), lineWidth: 2, priceLineVisible: false });
+const dS = sub.addLineSeries({ color: css("--d"), lineWidth: 2, priceLineVisible: false });
+[80, 50, 20].forEach(v => kS.createPriceLine({ price: v, color: v === 50 ? css("--line") : css("--muted"),
+  lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: v !== 50 }));
+sub.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
+const fixed = () => ({ priceRange: { minValue: 0, maxValue: 100 } });
+kS.applyOptions({ autoscaleInfoProvider: fixed }); dS.applyOptions({ autoscaleInfoProvider: fixed });
+
+// RSI
+const rsiS = rsiC.addLineSeries({ color: css("--rsi"), lineWidth: 2, priceLineVisible: false, autoscaleInfoProvider: fixed });
+[70, 50, 30].forEach(v => rsiS.createPriceLine({ price: v, color: v === 50 ? css("--line") : css("--muted"),
+  lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: v !== 50 }));
+rsiC.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
+
+// MACD
+const histS = macdC.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
+const macdS = macdC.addLineSeries({ color: css("--k"), lineWidth: 2, priceLineVisible: false });
+const sigS = macdC.addLineSeries({ color: css("--d"), lineWidth: 2, priceLineVisible: false });
+macdS.createPriceLine({ price: 0, color: css("--muted"), lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false });
+
+// 모든 차트의 시간축과 십자선 맞추기
+const PANES = [
+  { chart: main, series: candleS, val: t => byTime(t)?.close },
+  { chart: sub, series: kS, val: t => at(stochCache, t)?.k },
+  { chart: rsiC, series: rsiS, val: t => at(rsiCache, t)?.v },
+  { chart: macdC, series: macdS, val: t => at(macdCache, t)?.macd },
+];
+let syncing = false;
+PANES.forEach(p => {
+  p.chart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+    if (syncing || !r) return; syncing = true;
+    PANES.forEach(o => o !== p && o.chart.timeScale().setVisibleLogicalRange(r));
+    syncing = false;
+  });
+  p.chart.subscribeCrosshairMove(e => {
+    PANES.forEach(o => {
+      if (o === p) return;
+      const v = e.time != null ? o.val(e.time) : null;
+      v != null ? o.chart.setCrosshairPosition(v, e.time, o.series) : o.chart.clearCrosshairPosition();
+    });
+    legend(e.time);
+  });
+});
+
+// ---------- 스토캐스틱 ----------
+let stochCache = [];
+function params() {
+  const n = id => Math.max(1, parseInt(document.getElementById(id).value) || 1);
+  return [n("pk"), n("ps"), n("pd")];
+}
+function stochastic(cs) {
+  const [kp, ks, dp] = params();
+  const raw = cs.map((c, i) => {
+    if (i < kp - 1) return null;
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - kp + 1; j <= i; j++) { hh = Math.max(hh, cs[j].high); ll = Math.min(ll, cs[j].low); }
+    return hh === ll ? 50 : (c.close - ll) / (hh - ll) * 100;
+  });
+  const sma = (arr, n) => arr.map((_, i) => {
+    if (i < n - 1) return null;
+    let s = 0; for (let j = i - n + 1; j <= i; j++) { if (arr[j] == null) return null; s += arr[j]; }
+    return s / n;
+  });
+  const k = sma(raw, ks), d = sma(k, dp);
+  return cs.map((c, i) => ({ time: c.time, k: k[i], d: d[i] }));
+}
+const byTime = t => state.candles.find(c => c.time === t);
+const at = (arr, t) => arr.find(s => s.time === t);
+const stochAt = t => at(stochCache, t);
+
+// ---------- RSI (와일더 방식, 트레이딩뷰와 같음) ----------
+let rsiCache = [], macdCache = [];
+const num = (id, d) => Math.max(1, parseInt(document.getElementById(id).value) || d);
+function rsi(cs) {
+  const n = num("ri", 14), out = cs.map(c => ({ time: c.time, v: null }));
+  if (cs.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const ch = cs[i].close - cs[i - 1].close; ch > 0 ? g += ch : l -= ch; }
+  g /= n; l /= n;
+  out[n].v = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  for (let i = n + 1; i < cs.length; i++) {
+    const ch = cs[i].close - cs[i - 1].close;
+    g = (g * (n - 1) + Math.max(ch, 0)) / n;
+    l = (l * (n - 1) + Math.max(-ch, 0)) / n;
+    out[i].v = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  }
+  return out;
+}
+
+// ---------- MACD ----------
+function ema(vals, n) {
+  const k = 2 / (n + 1), out = new Array(vals.length).fill(null);
+  let prev = null, start = vals.findIndex(v => v != null);
+  if (start < 0) return out;
+  for (let i = start; i < vals.length; i++) {
+    if (i < start + n - 1) continue;
+    if (prev == null) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += vals[j]; prev = s / n; }  // 첫 값은 SMA
+    else prev = vals[i] * k + prev * (1 - k);
+    out[i] = prev;
+  }
+  return out;
+}
+function macd(cs) {
+  const close = cs.map(c => c.close);
+  const f = ema(close, num("mf", 12)), s = ema(close, num("ms", 26));
+  const m = close.map((_, i) => f[i] != null && s[i] != null ? f[i] - s[i] : null);
+  const sig = ema(m, num("mg", 9));
+  return cs.map((c, i) => ({ time: c.time, macd: m[i], signal: sig[i], hist: m[i] != null && sig[i] != null ? m[i] - sig[i] : null }));
+}
+const pt = (time, v) => v == null ? { time } : { time, value: v };
+function histBar(x, prev) {
+  if (x.hist == null) return { time: x.time };
+  const rising = prev?.hist != null && x.hist > prev.hist;
+  const color = x.hist >= 0 ? (rising ? "#26a69a" : "#b2dfdb") : (rising ? "#ffcdd2" : "#ef5350");
+  return { time: x.time, value: x.hist, color };
+}
+function drawIndicators(all) {
+  rsiCache = rsi(state.candles); macdCache = macd(state.candles);
+  if (all) {
+    rsiS.setData(rsiCache.map(x => pt(x.time, x.v)));
+    macdS.setData(macdCache.map(x => pt(x.time, x.macd)));
+    sigS.setData(macdCache.map(x => pt(x.time, x.signal)));
+    histS.setData(macdCache.map((x, i) => histBar(x, macdCache[i - 1])));
+  } else {
+    const i = state.candles.length - 1, r = rsiCache[i], m = macdCache[i];
+    if (!r) return;
+    rsiS.update(pt(r.time, r.v)); macdS.update(pt(m.time, m.macd));
+    sigS.update(pt(m.time, m.signal)); histS.update(histBar(m, macdCache[i - 1]));
+  }
+}
+
+function crossMarkers() {
+  const m = [];
+  for (let i = 1; i < stochCache.length; i++) {
+    const a = stochCache[i - 1], b = stochCache[i];
+    if ([a.k, a.d, b.k, b.d].includes(null)) continue;
+    // 과매도(20 아래) 골든크로스, 과매수(80 위) 데드크로스만 표시
+    if (a.k <= a.d && b.k > b.d && b.d < 20) m.push({ time: b.time, position: "belowBar", color: css("--up"), shape: "arrowUp", text: "GC" });
+    if (a.k >= a.d && b.k < b.d && b.d > 80) m.push({ time: b.time, position: "aboveBar", color: css("--down"), shape: "arrowDown", text: "DC" });
+  }
+  return m;
+}
+
+// ---------- 그리기 ----------
+const volBar = c => ({ time: c.time, value: c.volume, color: c.close >= c.open ? "rgba(38,166,154,.35)" : "rgba(239,83,80,.35)" });
+
+function drawAll() {
+  stochCache = stochastic(state.candles);
+  candleS.setData(state.candles);
+  volS.setData(state.candles.map(volBar));
+  // 값이 없는 앞부분도 빈 칸으로 넣어야 위아래 차트의 시간축이 맞는다
+  kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
+  dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
+  candleS.setMarkers(crossMarkers());
+  drawIndicators(true);
+  header(); legend();
+}
+
+function drawLast() {
+  const c = state.candles[state.candles.length - 1];
+  candleS.update(c); volS.update(volBar(c));
+  // 마지막 봉만 다시 계산 (필요한 구간만)
+  const [kp, ks, dp] = params();
+  const tail = stochastic(state.candles.slice(-(kp + ks + dp + 2)));
+  const s = tail[tail.length - 1];
+  stochCache[stochCache.length - 1] = s;
+  kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
+  dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
+  drawIndicators(false);
+  header(); legend();
+}
+
+const fmt = v => v == null ? "-" : v.toLocaleString("en-US", { minimumFractionDigits: v < 10 ? 4 : 2, maximumFractionDigits: v < 10 ? 4 : 2 });
+
+function header() {
+  const c = state.candles[state.candles.length - 1]; if (!c) return;
+  const p = document.getElementById("price");
+  const prev = parseFloat(p.dataset.v || c.close);
+  p.textContent = fmt(c.close); p.dataset.v = c.close;
+  p.className = "price " + (c.close >= prev ? "up" : "down");
+  if (state.open24) {
+    const pct = (c.close / state.open24 - 1) * 100;
+    const el = document.getElementById("chg");
+    el.textContent = (pct >= 0 ? "+" : "") + pct.toFixed(2) + "% (24h)";
+    el.className = "chg " + (pct >= 0 ? "up" : "down");
+  }
+  const s = stochCache[stochCache.length - 1] || {};
+  let badge = "";
+  if (s.k >= 80) badge = `<span class="badge" style="background:rgba(239,83,80,.2);color:var(--down)">과매수</span>`;
+  else if (s.k != null && s.k <= 20) badge = `<span class="badge" style="background:rgba(38,166,154,.2);color:var(--up)">과매도</span>`;
+  document.getElementById("stochNow").innerHTML =
+    `<span style="color:var(--k)">%K ${s.k?.toFixed(1) ?? "-"}</span> &nbsp;<span style="color:var(--d)">%D ${s.d?.toFixed(1) ?? "-"}</span> ${badge}`;
+  document.title = `${fmt(c.close)} ${state.symbol} · 비트겟`;
+}
+
+function legend(t) {
+  const c = (t && byTime(t)) || state.candles[state.candles.length - 1]; if (!c) return;
+  const s = stochAt(c.time) || {};
+  const cls = c.close >= c.open ? "up" : "down";
+  const [kp, ks, dp] = params();
+  document.getElementById("legMain").innerHTML =
+    `${state.symbol} · ${state.tf} &nbsp; 시 <span class="${cls}">${fmt(c.open)}</span> 고 <span class="${cls}">${fmt(c.high)}</span>
+     저 <span class="${cls}">${fmt(c.low)}</span> 종 <span class="${cls}">${fmt(c.close)}</span>`;
+  document.getElementById("legSub").innerHTML =
+    `Stoch ${kp} ${ks} ${dp} &nbsp; <span style="color:var(--k)">${s.k?.toFixed(2) ?? "-"}</span> <span style="color:var(--d)">${s.d?.toFixed(2) ?? "-"}</span>`;
+  const r = at(rsiCache, c.time) || {}, m = at(macdCache, c.time) || {};
+  const f2 = v => v == null ? "-" : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(Math.abs(v) < 1 ? 4 : 2);
+  document.getElementById("legRsi").innerHTML =
+    `RSI ${num("ri", 14)} &nbsp; <span style="color:var(--rsi)">${r.v?.toFixed(2) ?? "-"}</span>`;
+  document.getElementById("legMacd").innerHTML =
+    `MACD ${num("mf", 12)} ${num("ms", 26)} ${num("mg", 9)} &nbsp; <span class="${(m.hist ?? 0) >= 0 ? "up" : "down"}">${f2(m.hist)}</span>
+     <span style="color:var(--k)">${f2(m.macd)}</span> <span style="color:var(--d)">${f2(m.signal)}</span>`;
+}
+
+// ---------- 데이터 ----------
+const toCandle = r => ({ time: Math.floor(+r[0] / 1000) + TZ, open: +r[1], high: +r[2], low: +r[3], close: +r[4], volume: +r[5] });
+
+function setStatus(text, live) {
+  document.getElementById("status").textContent = text;
+  document.getElementById("dot").className = "dot" + (live ? " live" : "");
+}
+
+async function loadHistory() {
+  // REST로 과거 봉 1000개 (CORS로 막히면 웹소켓 스냅샷으로 대체)
+  try {
+    const u = `https://api.bitget.com/api/v2/mix/market/candles?symbol=${state.symbol}&productType=USDT-FUTURES&granularity=${state.tf}&limit=1000`;
+    const j = await (await fetch(u)).json();
+    if (j.code !== "00000") throw new Error(j.msg);
+    state.candles = j.data.map(toCandle).sort((a, b) => a.time - b.time);
+    drawAll(); main.timeScale().scrollToRealTime();
+    return true;
+  } catch (e) { console.warn("REST 실패, 스냅샷 사용:", e); return false; }
+}
+
+function connect() {
+  if (state.ws) { state.ws.onclose = null; state.ws.close(); }
+  clearInterval(state.pingTimer);
+  const ws = new WebSocket("wss://ws.bitget.com/v2/ws/public");
+  state.ws = ws;
+  const args = [
+    { instType: "USDT-FUTURES", channel: "candle" + state.tf, instId: state.symbol },
+    { instType: "USDT-FUTURES", channel: "ticker", instId: state.symbol },
+  ];
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ op: "subscribe", args }));
+    state.pingTimer = setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000);
+    setStatus("실시간", true);
+  };
+  ws.onmessage = ev => {
+    if (ev.data === "pong") return;
+    const msg = JSON.parse(ev.data);
+    if (msg.event === "error") { setStatus("오류: " + msg.msg, false); return; }
+    const ch = msg.arg?.channel, data = msg.data;
+    if (!data || !data.length) return;
+    if (ch === "ticker") {
+      const t = data[0];
+      state.open24 = parseFloat(t.open24h) || state.open24;
+      const c = state.candles[state.candles.length - 1];
+      if (c) {
+        const px = parseFloat(t.lastPr);
+        c.close = px; c.high = Math.max(c.high, px); c.low = Math.min(c.low, px);
+        drawLast();
+      }
+      return;
+    }
+    if (ch !== "candle" + state.tf) return;
+    const rows = data.map(toCandle).sort((a, b) => a.time - b.time);
+    if (msg.action === "snapshot" && state.candles.length === 0) {
+      state.candles = rows; drawAll(); main.timeScale().scrollToRealTime(); return;
+    }
+    let newBar = false;
+    for (const c of rows) {
+      const last = state.candles[state.candles.length - 1];
+      if (!last || c.time > last.time) { state.candles.push(c); newBar = true; }
+      else if (c.time === last.time) state.candles[state.candles.length - 1] = c;
+    }
+    if (newBar) { stochCache = stochastic(state.candles); candleS.setMarkers(crossMarkers()); }
+    drawLast();
+  };
+  ws.onclose = () => { setStatus("재연결 중", false); clearInterval(state.pingTimer); setTimeout(connect, 3000); };
+}
+
+async function start() {
+  state.candles = []; stochCache = [];
+  [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
+  rsiCache = []; macdCache = [];
+  setStatus("불러오는 중", false);
+  document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
+  saveSettings();
+  await loadHistory();
+  connect();
+}
+
+// ---------- 입력 ----------
+function saveSettings() {
+  try { localStorage.setItem(STORE, JSON.stringify({ symbol: state.symbol, tf: state.tf, p: params(),
+    ind: ["ri", "mf", "ms", "mg"].map(id => document.getElementById(id).value) })); } catch {}
+}
+const tfBox = document.getElementById("tfs");
+TFS.forEach(([tf, label]) => {
+  const b = document.createElement("button"); b.textContent = label; b.dataset.tf = tf;
+  b.onclick = () => { state.tf = tf; start(); };
+  tfBox.appendChild(b);
+});
+document.getElementById("sym").addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  state.symbol = e.target.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "BTCUSDT";
+  e.target.value = state.symbol; start(); resetAlerts();
+});
+["pk", "ps", "pd", "ri", "mf", "ms", "mg"].forEach(id => document.getElementById(id).addEventListener("change", () => {
+  drawAll();
+  saveSettings();
+}));
+
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE) || "null");
+  if (saved) {
+    state.symbol = saved.symbol || state.symbol; state.tf = saved.tf || state.tf;
+    document.getElementById("sym").value = state.symbol;
+    if (saved.p) ["pk", "ps", "pd"].forEach((id, i) => document.getElementById(id).value = saved.p[i]);
+    if (saved.ind) ["ri", "mf", "ms", "mg"].forEach((id, i) => document.getElementById(id).value = saved.ind[i]);
+  }
+} catch {}
+
+// ---------- 알림: 매수 = 9,3,3 1차→2차 + RSI 50 위 / 매도 = 일봉 5,3,3 %K<50 또는 RSI<50 ----------
+// 백테스트(article_test.py)에서 가장 좋았던 조합. 화면 봉 단위·화면 스토캐스틱 설정과 상관없이 고정 규칙으로 계산한다.
+// 신호는 일봉 마감(비트겟 기준 한국시간 오전 1시) 종가로 '확정'되고,
+// 진행 중인 봉으로 미리 계산해 매수·매도 조건이 맞으면 '예고'를 먼저 띄운다.
+const RULE = { buyK: 9, buyS: 3, sellK: 5, sellS: 3, rsiN: 14, L: 50 };
+const DAYMS = 86400000;
+let alertNow = null, audioCtx = null;
+
+function kLine(cs, k, s) {
+  const raw = cs.map((c, i) => {
+    if (i < k - 1) return null;
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - k + 1; j <= i; j++) { hh = Math.max(hh, cs[j].high); ll = Math.min(ll, cs[j].low); }
+    return hh === ll ? 50 : (c.close - ll) / (hh - ll) * 100;
+  });
+  return raw.map((_, i) => {
+    if (i < s - 1) return null;
+    let t = 0; for (let j = i - s + 1; j <= i; j++) { if (raw[j] == null) return null; t += raw[j]; }
+    return t / s;
+  });
+}
+function rsiLine(cs, n) {
+  const out = cs.map(() => null);
+  if (cs.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const ch = cs[i].close - cs[i - 1].close; ch > 0 ? g += ch : l -= ch; }
+  g /= n; l /= n; out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  for (let i = n + 1; i < cs.length; i++) {
+    const ch = cs[i].close - cs[i - 1].close;
+    g = (g * (n - 1) + Math.max(ch, 0)) / n; l = (l * (n - 1) + Math.max(-ch, 0)) / n;
+    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  }
+  return out;
+}
+
+async function getBars(sym, tf) {
+  const base = "https://api.bitget.com/api/v2/mix/market/";
+  const q = `symbol=${sym}&productType=USDT-FUTURES&granularity=${tf}`;
+  const a = await (await fetch(`${base}candles?${q}&limit=1000`)).json();
+  if (a.code !== "00000") throw new Error(a.msg);
+  let rows = a.data;
+  try {   // RSI가 안정되도록 과거 봉을 한 번 더 받아 붙인다
+    const oldest = Math.min(...rows.map(r => +r[0]));
+    const b = await (await fetch(`${base}history-candles?${q}&endTime=${oldest - 1}&limit=200`)).json();
+    if (b.code === "00000") rows = rows.concat(b.data);
+  } catch {}
+  const dur = tf === "1D" ? DAYMS : 3 * DAYMS, m = new Map();
+  rows.forEach(r => m.set(+r[0], r));
+  return [...m.values()].sort((x, y) => x[0] - y[0]).map(r =>
+    ({ t: +r[0], end: +r[0] + dur, high: +r[2], low: +r[3], close: +r[4] }));
+}
+
+function runRule(d1, d3) {
+  const { L } = RULE;
+  const k1 = kLine(d1, RULE.buyK, RULE.buyS), x1 = kLine(d1, RULE.sellK, RULE.sellS), r1 = rsiLine(d1, RULE.rsiN);
+  const k3 = kLine(d3, RULE.buyK, RULE.buyS);
+  const pos3 = new Map(d3.map((c, j) => [c.end, j]));
+  let j3 = -1, holding = null, phase = false, phaseI = -1, armed = false, active = false;
+  const events = [];
+  for (let i = 1; i < d1.length; i++) {
+    const end = d1[i].end, px = d1[i].close;
+    while (j3 + 1 < d3.length && d3[j3 + 1].end <= end) j3++;
+    const j = pos3.has(end) ? pos3.get(end) : -1;
+    const s3 = j3 >= 0 ? k3[j3] : null;
+    const d = k1[i], dp = k1[i - 1], r = r1[i], x = x1[i];
+    if (d == null || dp == null || r == null) continue;
+    let exited = false;
+    if (holding) {
+      const why = [];
+      if (x != null && x < L) why.push(`일봉 ${RULE.sellK},${RULE.sellS},3 %K ${x.toFixed(1)}`);
+      if (r < L) why.push(`RSI ${r.toFixed(1)}`);
+      if (why.length) {
+        events.push({ type: "sell", i, end, price: px, why: why.join(" · ") + " → 50 아래", entry: holding });
+        holding = null; exited = true;
+      }
+    }
+    if (j >= 1 && k3[j] != null && k3[j - 1] != null && k3[j - 1] <= L && k3[j] > L && armed) {
+      active = true;
+      events.push({ type: "second", i, end, price: px, k3: k3[j], rsi: r });
+    }
+    if (!(s3 != null && s3 > L) || exited) active = false;
+    if (!holding && !exited && active && r > L) {
+      holding = { end, price: px }; active = false;
+      events.push({ type: "buy", i, end, price: px, why: `3일봉 %K ${s3.toFixed(1)} · 일봉 %K ${d.toFixed(1)} · RSI ${r.toFixed(1)}` });
+    }
+    if (j >= 0 && k3[j] != null) {
+      if (k3[j] <= L) { if (!phase) { phase = true; phaseI = i; armed = false; } }
+      else { phase = false; armed = false; }
+    }
+    if (phase && i > phaseI && dp <= L && d > L) {
+      armed = true;
+      events.push({ type: "first", i, end, price: px, k1: d });
+    }
+  }
+  const n = d1.length - 1;
+  return { events, holding, active, armed, phase,
+           last: { k1: k1[n], x1: x1[n], r: r1[n], k3: j3 >= 0 ? k3[j3] : null } };
+}
+
+const dateK = ms => new Date(ms - 1).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" });
+const timeK = ms => new Date(ms).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "numeric", hour12: false });
+
+function stateText(s) {
+  if (s.holding) return [`매수 신호 후 보유 구간 · ${dateK(s.holding.end)} ${fmt(s.holding.price)}`, "on"];
+  if (s.active) return ["2차 완료 · RSI 50 위 기다리는 중", "wait"];
+  if (s.armed) return ["1차 완료 · 3일봉 50 돌파(2차) 기다리는 중", "wait"];
+  if (s.phase) return ["3일봉 50 아래 · 일봉 50 돌파(1차) 기다리는 중", ""];
+  return ["3일봉 50 위 · 다음 매수 기회 대기", ""];
+}
+
+function resetAlerts() { alertNow = null; renderChips(); checkAlerts(); }
+
+function renderChips() {
+  const a = document.getElementById("sigState"), b = document.getElementById("sigVals");
+  if (!alertNow) { a.textContent = "신호 계산 중"; a.className = "chip"; b.textContent = "-"; return; }
+  const [t, cls] = stateText(alertNow.closed);
+  a.textContent = t; a.className = "chip" + (cls ? " " + cls : "");
+  const v = (alertNow.preview || alertNow.closed).last, f = x => x == null ? "-" : x.toFixed(1);
+  b.textContent = `일봉933 ${f(v.k1)} · 3일봉933 ${f(v.k3)} · 일봉533 ${f(v.x1)} · RSI ${f(v.r)}`;
+}
+
+function beep(times) {
+  if (!audioCtx) return;
+  for (let i = 0; i < times; i++) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t = audioCtx.currentTime + i * 0.35;
+    o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.start(t); o.stop(t + 0.3);
+  }
+}
+
+function toast(html, kind) {
+  const el = document.createElement("div"); el.className = "toast" + (kind ? " " + kind : ""); el.innerHTML = html;
+  el.title = "클릭하면 닫힙니다"; el.onclick = () => el.remove();
+  const box = document.getElementById("toasts"); box.prepend(el);
+  while (box.children.length > 5) box.lastChild.remove();
+}
+
+function notify(sym, ev, pre) {
+  const key = `bg-sig2:${sym}:${ev.type}:${ev.end}:${pre ? "p" : "c"}`;
+  let done = false; try { done = !!localStorage.getItem(key); localStorage.setItem(key, "1"); } catch {}
+  if (done) return;
+  let title, body, beeps, kind = "";
+  if (ev.type === "first") {
+    title = "1차: 일봉 %K 50 돌파"; body = `일봉 9,3,3 %K ${ev.k1.toFixed(1)} · 이제 3일봉 50 돌파(2차)를 기다립니다`; beeps = 1;
+  } else if (ev.type === "second") {
+    title = "2차: 3일봉 %K 50 돌파";
+    body = `3일봉 9,3,3 %K ${ev.k3.toFixed(1)} · RSI ${ev.rsi.toFixed(1)}` + (ev.rsi > RULE.L ? "" : " → RSI 50 아래라 매수 보류, RSI 50 위를 기다립니다");
+    beeps = 1;
+  } else if (ev.type === "buy") {
+    title = "🟢 매수 신호"; body = ev.why; beeps = 3; kind = "buy";
+  } else {
+    const pct = (ev.price / ev.entry.price - 1) * 100;
+    title = "🔴 매도 신호"; body = `${ev.why} · 매수 신호가 ${fmt(ev.entry.price)} 대비 ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`; beeps = 3; kind = "sell";
+  }
+  if (pre) { title = "예고 · " + title; body += ` (${timeK(ev.end)}시 일봉 마감 때 확정)`; beeps = 1; }
+  const full = `${sym} ${title}`;
+  toast(`<b>${full}</b><br>${body}<br><small>가격 ${fmt(ev.price)} · ${new Date().toLocaleString("ko-KR", { hour12: false })}</small>`, kind);
+  beep(beeps);
+  try { if (window.Notification && Notification.permission === "granted") new Notification(full, { body, tag: sym + ev.type }); } catch {}
+  console.log("[ALERT]", full, body);
+}
+
+let checking = false;
+async function checkAlerts() {
+  if (checking) return; checking = true;
+  const sym = state.symbol;
+  try {
+    const [d1all, d3all] = await Promise.all([getBars(sym, "1D"), getBars(sym, "3D")]);
+    if (sym !== state.symbol) return;
+    const now = Date.now();
+    const d1 = d1all.filter(c => c.end <= now), d3 = d3all.filter(c => c.end <= now);
+    const closed = runRule(d1, d3);
+    const f1 = d1all.find(c => c.end > now), f3 = d3all.find(c => c.end > now);
+    const preview = f1 ? runRule([...d1, f1], f3 && f3.end === f1.end ? [...d3, f3] : d3) : null;
+    alertNow = { closed, preview };
+    // 확정: 가장 최근에 마감된 일봉에서 난 신호
+    closed.events.filter(e => e.i === d1.length - 1).forEach(e => notify(sym, e, false));
+    // 예고: 진행 중인 봉으로 계산했을 때 매수·매도 조건이 맞으면
+    if (preview) preview.events.filter(e => e.i === d1.length && (e.type === "buy" || e.type === "sell"))
+      .forEach(e => notify(sym, e, true));
+  } catch (e) { console.warn("알림 확인 실패", e); }
+  finally { renderChips(); checking = false; }
+}
+
+function updateAlertBtn() {
+  const b = document.getElementById("alertBtn");
+  // 휴대폰에서 http로 열면 윈도우 알림은 못 쓰고 화면 알림과 소리만 된다
+  const ok = audioCtx && (!window.Notification || !window.isSecureContext || Notification.permission === "granted");
+  b.textContent = ok ? "🔔 알림 켜짐" : "🔔 알림 켜기"; b.classList.toggle("on", !!ok);
+}
+document.getElementById("alertBtn").onclick = async () => {
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  await audioCtx.resume();
+  try { if (window.Notification && Notification.permission === "default") await Notification.requestPermission(); } catch {}
+  updateAlertBtn(); beep(1);
+  toast(`<b>알림이 켜졌습니다</b><br>매수: 9,3,3 1차→2차 + RSI 50 위<br>매도: 일봉 5,3,3 %K 또는 RSI 50 아래<br><small>이 창을 열어 두면 1분마다 확인합니다</small>`);
+};
+
+document.getElementById("cfgBtn").onclick = () => document.querySelector("header").classList.toggle("cfg");
+// 휴대폰은 화면이 꺼지거나 다른 앱으로 가면 타이머가 멈추므로, 돌아오면 바로 다시 확인한다
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkAlerts(); });
+
+start();
+checkAlerts();
+setInterval(checkAlerts, 60000);
+</script>
+</body>
+</html>
