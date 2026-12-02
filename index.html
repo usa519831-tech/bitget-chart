@@ -32,7 +32,20 @@
   .dot.live { background:var(--up); }
   #wrap { flex:1; display:flex; flex-direction:column; min-height:0; }
   #main { flex:3; min-height:0; position:relative; }
-  .pane { flex:1; min-height:90px; border-top:1px solid var(--line); position:relative; }
+  .pane { flex:1; min-height:36px; position:relative; }
+  .split { flex:none; height:7px; cursor:row-resize; touch-action:none; position:relative; }
+  .split::after { content:""; position:absolute; left:0; right:0; top:3px; height:1px; background:var(--line); }
+  .split:hover::after, .split.drag::after { top:2px; height:3px; background:#f0b90b; }
+  @media (pointer:coarse) { .split { height:14px; } .split::after { top:6px; } .split:hover::after, .split.drag::after { top:5px; } }
+  #layMenu { position:fixed; right:12px; top:56px; z-index:40; width:250px; max-width:calc(100vw - 24px);
+             background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+             box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  #layMenu .rsTop { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  #layMenu .rsTop b { margin-right:auto; }
+  #layMenu .rsTop button { padding:3px 8px; font-size:12px; cursor:pointer; }
+  #layMenu label { display:flex; justify-content:space-between; align-items:center; padding:5px 0; }
+  #layMenu input[type=checkbox] { width:18px; height:18px; }
+  #layMenu small { display:block; color:var(--muted); margin-top:6px; line-height:1.5; }
   #macdPane { flex:1.2; }
   :root { --rsi:#ab47bc; }
   .chip { padding:3px 7px; border-radius:4px; background:var(--bg); border:1px solid var(--line);
@@ -95,7 +108,6 @@
     .price { font-size:17px; }
     .tfs button { padding:5px 5px; }
     #main { flex:2.2; }
-    .pane { min-height:70px; }
     #toasts { right:8px; left:8px; bottom:8px; max-width:none; }
     #rsCfg { left:8px; right:8px; width:auto; }
   }
@@ -118,7 +130,7 @@
     <input class="num" id="pd" value="3" title="%D 기간">
   </span>
   <span class="stoch" id="stochNow"></span>
-  <span class="grp">RSI <input class="num" id="ri" value="14" title="RSI 기간"></span>
+  <span class="grp" id="rsiGrp">RSI <input class="num" id="ri" value="14" title="RSI 기간"></span>
   <span class="grp">MACD
     <input class="num" id="mf" value="12" title="빠른 EMA">
     <input class="num" id="ms" value="26" title="느린 EMA">
@@ -126,6 +138,7 @@
   </span>
   <span class="chip" id="sigState" title="매수: 9,3,3 1차(일봉 %K 50 돌파)→2차(3일봉 %K 50 돌파) + RSI 50 위 / 매도: 일봉 5,3,3 %K 또는 RSI가 50 아래">신호 계산 중</span>
   <span class="chip" id="sigVals" title="진행 중인 봉 기준 실시간 값. 신호는 일봉 마감(한국시간 오전 1시) 종가로 확정">-</span>
+  <button id="layBtn" title="보조지표 창 켜고 끄기, 크기 초기화">▤ 창</button>
   <button id="cfgBtn" title="지표 설정 열기/닫기">⚙ 설정</button>
   <button id="alertBtn" title="소리와 윈도우 알림을 켭니다">🔔 알림 켜기</button>
   <span class="status"><span class="dot" id="dot"></span><span id="status">연결 중</span></span>
@@ -140,6 +153,7 @@
 </div>
 <div id="toasts"></div>
 <div id="rsCfg" hidden></div>
+<div id="layMenu" hidden></div>
 
 <script>
 const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
@@ -1339,6 +1353,82 @@ document.getElementById("favBtn").onclick = toggleFav;
 setInterval(() => { pullFavs(); refreshFavQuotes(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { pullFavs(); refreshFavQuotes(); } });
 renderFavs(); pullFavs(); refreshFavQuotes();
+
+// ---------- 창 보기·크기 ----------
+// 창 사이 경계선을 끌면 위아래 창 높이가 바뀐다. 켜고 끈 창과 높이는 이 기기에 저장된다.
+const LAY_STORE = "bg-layout";
+const LAY = [["main", "가격", main, 3], ["sub", "Stoch (위 설정 값)", sub, 1], ["rsiPane", "RSI", rsiC, 1],
+             ["rsPane", "RSI+Stoch", rsC, 1.4], ["macdPane", "MACD", macdC, 1.2]];
+let lay = { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true }, size: {} };
+try {
+  const sv = JSON.parse(localStorage.getItem(LAY_STORE) || "null");
+  if (sv) lay = { show: { ...lay.show, ...sv.show }, size: sv.size || {} };
+} catch {}
+const laySave = () => { try { localStorage.setItem(LAY_STORE, JSON.stringify(lay)); } catch {} };
+const growOf = id => lay.size[id] ?? LAY.find(x => x[0] === id)[3];
+const shown = id => id === "main" || lay.show[id];
+
+function applyLayout() {
+  const vis = LAY.filter(([id]) => shown(id)), lastId = vis[vis.length - 1][0];
+  LAY.forEach(([id, , chart]) => {
+    const el = document.getElementById(id);
+    el.style.display = shown(id) ? "" : "none";
+    el.style.flex = `${growOf(id)} 1 0px`;
+    const sp = el.previousElementSibling;
+    if (sp?.classList.contains("split")) sp.style.display = shown(id) ? "" : "none";
+    chart.applyOptions({ timeScale: { visible: id === lastId } });   // 시간 글자는 맨 아래 창에만
+  });
+  document.getElementById("rsiGrp").style.display = lay.show.rsiPane ? "" : "none";
+}
+
+LAY.slice(1).forEach(([id]) => {
+  const el = document.getElementById(id), sp = document.createElement("div");
+  sp.className = "split"; sp.title = "끌어서 창 높이 조절";
+  el.before(sp);
+  sp.addEventListener("pointerdown", e => {
+    let a = sp.previousElementSibling;   // 바로 위에 보이는 창
+    while (a && (a.classList.contains("split") || a.style.display === "none")) a = a.previousElementSibling;
+    if (!a) return;
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add("drag");
+    const y0 = e.clientY, hA = a.getBoundingClientRect().height, hB = el.getBoundingClientRect().height;
+    const g = growOf(a.id) + growOf(id), h = hA + hB, MIN = 36;
+    const move = ev => {
+      const na = Math.min(h - MIN, Math.max(MIN, hA + ev.clientY - y0));
+      lay.size[a.id] = g * na / h; lay.size[id] = g - lay.size[a.id];
+      a.style.flex = `${lay.size[a.id]} 1 0px`; el.style.flex = `${lay.size[id]} 1 0px`;
+    };
+    const up = () => {
+      ["pointermove", "pointerup", "pointercancel"].forEach((t, i) => sp.removeEventListener(t, i ? up : move));
+      sp.classList.remove("drag"); laySave();
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  });
+});
+
+function buildLayMenu() {
+  const box = document.getElementById("layMenu"); box.innerHTML = "";
+  const top = document.createElement("div"); top.className = "rsTop"; top.innerHTML = "<b>보조지표 창</b>";
+  const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "크기 초기화";
+  reset.onclick = () => { lay.size = {}; laySave(); applyLayout(); };
+  const close = document.createElement("button"); close.type = "button"; close.textContent = "닫기";
+  close.onclick = () => { box.hidden = true; };
+  top.append(reset, close); box.appendChild(top);
+  LAY.slice(1).forEach(([id, name]) => {
+    const row = document.createElement("label"); row.textContent = name;
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !!lay.show[id];
+    cb.onchange = () => { lay.show[id] = cb.checked; laySave(); applyLayout(); };
+    row.appendChild(cb); box.appendChild(row);
+  });
+  const tip = document.createElement("small");
+  tip.textContent = "창 사이 경계선을 위아래로 끌면 높이가 바뀝니다. 휴대폰은 경계선을 길게 누른 채 끌면 됩니다.";
+  box.appendChild(tip);
+}
+document.getElementById("layBtn").onclick = () => {
+  const box = document.getElementById("layMenu");
+  if (box.hidden) buildLayMenu();
+  box.hidden = !box.hidden;
+};
+applyLayout();
 
 document.getElementById("cfgBtn").onclick = () => document.querySelector("header").classList.toggle("cfg");
 // 휴대폰은 화면이 꺼지거나 다른 앱으로 가면 타이머가 멈추므로, 돌아오면 바로 다시 확인한다
