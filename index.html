@@ -875,6 +875,10 @@ function crossMarkers() {
 const volBar = c => ({ time: c.time, value: c.volume, color: c.close >= c.open ? "rgba(38,166,154,.35)" : "rgba(239,83,80,.35)" });
 
 function drawAll() {
+  if (state.market === "crypto" && state.dec == null && state.candles.length) {
+    state.dec = cryptoDec(state.candles[state.candles.length - 1].close);
+    candleS.applyOptions({ priceFormat: { type: "price", precision: state.dec, minMove: 10 ** -state.dec } });
+  }
   stochCache = stochastic(state.candles);
   candleS.setData(state.candles);
   volS.setData(state.candles.map(volBar));
@@ -965,16 +969,29 @@ function setStatus(text, live) {
 const HIST_PAGES = { "1D": 18, "3D": 32, "1W": 45 };   // 80일 × 쪽수 ≈ 일봉 4년, 3일봉 7년, 주봉 10년(상장 이후까지만)
 const MORE_PAGES = 3;                                   // 분·시간봉: 200개 × 3번 더
 
+// 선물(USDT-FUTURES)에 없는 코인(예: MTX)은 현물(SPOT) 시세로 그린다. 현물은 봉 단위 이름이 다르다.
+const SPOT_TF = { "1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1H": "1h", "4H": "4h",
+                  "1D": "1Dutc", "3D": "3Dutc", "1W": "1Wutc" };   // 일·3일·주봉은 모두 UTC 0시 기준으로 맞춘다
+const venueOf = {};   // 심볼 → "spot" (선물에 없다고 확인된 코인)
+const NO_SYMBOL = "40034";   // 비트겟: 그런 심볼 없음
+function bgUrl(path, sym, tf, venue) {
+  return venue === "spot"
+    ? `https://api.bitget.com/api/v2/spot/market/${path}?symbol=${sym}&granularity=${SPOT_TF[tf]}`
+    : `https://api.bitget.com/api/v2/mix/market/${path}?symbol=${sym}&productType=USDT-FUTURES&granularity=${tf}`;
+}
+const venueName = v => v === "spot" ? "비트겟 현물" : "비트겟 선물";
+// 1 미만 코인은 소수점을 더 보여 준다 (0.4679 → 4자리, 0.00001234 → 8자리)
+const cryptoDec = p => p >= 10 ? 2 : p >= 1 ? 4 : Math.min(8, Math.ceil(-Math.log10(p)) + 3);
+
 async function bgCandles(path, extra) {
-  const u = `https://api.bitget.com/api/v2/mix/market/${path}?symbol=${state.symbol}&productType=USDT-FUTURES` +
-            `&granularity=${state.tf}&${extra}`;
+  const u = bgUrl(path, state.symbol, state.tf, state.venue) + "&" + extra;
   for (let attempt = 0; ; attempt++) {   // 너무 자주 부르면 가끔 거절하므로 두 번까지 다시 시도
     try {
       const j = await (await fetch(u)).json();
-      if (j.code !== "00000") throw new Error(j.msg);
+      if (j.code !== "00000") throw Object.assign(new Error(j.msg), { code: j.code });
       return j.data || [];
     } catch (e) {
-      if (attempt >= 2) throw e;
+      if (attempt >= 2 || e.code === NO_SYMBOL) throw e;
       await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
     }
   }
@@ -985,7 +1002,13 @@ async function loadHistory() {
   try {
     const m = new Map();
     const add = rows => rows.forEach(r => m.set(+r[0], r));
-    add(await bgCandles("candles", "limit=1000"));
+    try { add(await bgCandles("candles", "limit=1000")); }
+    catch (e) {
+      if (e.code !== NO_SYMBOL || state.venue === "spot") throw e;
+      state.venue = venueOf[sym] = "spot";   // 선물에 없으면 현물로 다시
+      document.getElementById("srcName").textContent = venueName("spot");
+      add(await bgCandles("candles", "limit=1000"));
+    }
     const oldest = () => Math.min(...m.keys());
     const show = () => { state.candles = [...m.values()].map(toCandle).sort((a, b) => a.time - b.time); };
     if (sym !== state.symbol || tf !== state.tf) return false;
@@ -1017,7 +1040,10 @@ async function loadHistory() {
       if (view) main.timeScale().setVisibleLogicalRange({ from: view.from + added, to: view.to + added });
     }
     return true;
-  } catch (e) { console.warn("REST 실패, 스냅샷 사용:", e); return false; }
+  } catch (e) {
+    if (e.code === NO_SYMBOL) { setStatus("비트겟 선물·현물에 없는 코인", false); return "none"; }
+    console.warn("REST 실패, 스냅샷 사용:", e); return false;
+  }
 }
 
 function connect() {
@@ -1025,9 +1051,12 @@ function connect() {
   clearInterval(state.pingTimer);
   const ws = new WebSocket("wss://ws.bitget.com/v2/ws/public");
   state.ws = ws;
+  const spot = state.venue === "spot", instType = spot ? "SPOT" : "USDT-FUTURES";
+  // 현물 일·3일·주봉은 REST(1Dutc 등)와 같은 UTC 기준 채널을 받아야 봉 시각이 맞는다
+  const candleCh = "candle" + state.tf + (spot && ["1D", "3D", "1W"].includes(state.tf) ? "utc" : "");
   const args = [
-    { instType: "USDT-FUTURES", channel: "candle" + state.tf, instId: state.symbol },
-    { instType: "USDT-FUTURES", channel: "ticker", instId: state.symbol },
+    { instType, channel: candleCh, instId: state.symbol },
+    { instType, channel: "ticker", instId: state.symbol },
   ];
   ws.onopen = () => {
     ws.send(JSON.stringify({ op: "subscribe", args }));
@@ -1042,7 +1071,7 @@ function connect() {
     if (!data || !data.length) return;
     if (ch === "ticker") {
       const t = data[0];
-      state.open24 = parseFloat(t.open24h) || state.open24;
+      state.open24 = parseFloat(t.open24h ?? t.open) || state.open24;
       const c = state.candles[state.candles.length - 1];
       if (c) {
         const px = parseFloat(t.lastPr);
@@ -1051,7 +1080,7 @@ function connect() {
       }
       return;
     }
-    if (ch !== "candle" + state.tf) return;
+    if (ch !== candleCh) return;
     const rows = data.map(toCandle).sort((a, b) => a.time - b.time);
     if (msg.action === "snapshot" && state.candles.length === 0) {
       state.candles = rows; drawAll(); main.timeScale().scrollToRealTime(); return;
@@ -1073,11 +1102,12 @@ async function start() {
   clearInterval(state.pingTimer); clearInterval(state.poll);
   state.candles = []; stochCache = []; state.chgPct = null; state.open24 = null;
   state.dec = state.market === "stock" && state.stock?.currency === "KRW" ? 0 : null;
+  state.venue = venueOf[state.symbol] || "futures";
   document.getElementById("chg").textContent = "";
   // 원화 주식은 가격축도 소수점 없이
   candleS.applyOptions({ priceFormat: state.dec === 0 ? { type: "price", precision: 0, minMove: 1 } : { type: "price", precision: 2, minMove: 0.01 } });
   document.getElementById("srcName").textContent = state.market === "stock"
-    ? `${state.stock.code} · ${state.stock.market}` : "비트겟 선물";
+    ? `${state.stock.code} · ${state.stock.market}` : venueName(state.venue);
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
   rsiCache = []; macdCache = []; rsReset(); ictUpdate();
   autoFit(true);   // 새 종목·봉은 가격대가 달라서 축을 다시 자동으로
@@ -1086,7 +1116,7 @@ async function start() {
   saveSettings();
   if (typeof renderFavs === "function") renderFavs();
   if (state.market === "stock") { await stockStart(); return; }
-  await loadHistory();
+  if (await loadHistory() === "none") return;
   connect();
 }
 
@@ -1221,7 +1251,7 @@ function renderList(items, note) {
     const b = document.createElement("button"); b.type = "button";
     const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = it.coin ? it.coin : it.name;
     const cd = document.createElement("span"); cd.className = "cd";
-    cd.textContent = it.coin ? "코인 · 비트겟 선물" : `${it.code} · ${it.market}`;
+    cd.textContent = it.coin ? "코인 · 비트겟" : `${it.code} · ${it.market}`;
     b.append(nm, cd);
     b.onmousedown = e => e.preventDefault();   // 입력칸 포커스가 먼저 빠지지 않게
     b.onclick = () => it.coin ? pickCoin(it.coin) : pickStock(it);
@@ -1331,14 +1361,17 @@ function rsiLine(cs, n) {
 }
 
 async function getBars(sym, tf) {
-  const base = "https://api.bitget.com/api/v2/mix/market/";
-  const q = `symbol=${sym}&productType=USDT-FUTURES&granularity=${tf}`;
-  const a = await (await fetch(`${base}candles?${q}&limit=1000`)).json();
+  let v = venueOf[sym] || "futures";
+  let a = await (await fetch(bgUrl("candles", sym, tf, v) + "&limit=1000")).json();
+  if (a.code === NO_SYMBOL && v === "futures") {   // 선물에 없는 코인은 현물로
+    v = venueOf[sym] = "spot";
+    a = await (await fetch(bgUrl("candles", sym, tf, v) + "&limit=1000")).json();
+  }
   if (a.code !== "00000") throw new Error(a.msg);
   let rows = a.data;
   try {   // RSI가 안정되도록 과거 봉을 한 번 더 받아 붙인다
     const oldest = Math.min(...rows.map(r => +r[0]));
-    const b = await (await fetch(`${base}history-candles?${q}&endTime=${oldest - 1}&limit=200`)).json();
+    const b = await (await fetch(bgUrl("history-candles", sym, tf, v) + `&endTime=${oldest - 1}&limit=200`)).json();
     if (b.code === "00000") rows = rows.concat(b.data);
   } catch {}
   const dur = tf === "1D" ? DAYMS : 3 * DAYMS, m = new Map();
@@ -1623,10 +1656,14 @@ async function refreshFavQuotes() {
       try {
         const j = await (await fetch("https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES")).json();
         const m = new Map((j.data || []).map(t => [t.symbol, t]));
+        if (favs.some(f => f.market === "crypto" && !m.has(f.symbol))) {
+          const sp = await (await fetch("https://api.bitget.com/api/v2/spot/market/tickers")).json();
+          (sp.data || []).forEach(t => { if (!m.has(t.symbol)) m.set(t.symbol, t); });
+        }
         favs.filter(f => f.market === "crypto").forEach(f => {
           const t = m.get(f.symbol); if (!t) return;
           const px = +t.lastPr;
-          favQuotes[favKey(f)] = { px, pct: +t.change24h * 100, dec: px < 10 ? 4 : 2 };
+          favQuotes[favKey(f)] = { px, pct: +t.change24h * 100, dec: cryptoDec(px) };
         });
       } catch {}
     }
