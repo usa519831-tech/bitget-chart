@@ -71,7 +71,7 @@
   <span class="chg" id="chg"></span>
   <span class="grp">Stoch
     <input class="num" id="pk" value="9" title="%K 기간">
-    <input class="num" id="ps" value="1" title="%K 평활">
+    <input class="num" id="ps" value="3" title="%K 평활">
     <input class="num" id="pd" value="3" title="%D 기간">
   </span>
   <span class="stoch" id="stochNow"></span>
@@ -101,7 +101,7 @@ const STORE = "bg-chart-v2";
 const TZ = -new Date().getTimezoneOffset() * 60;   // 차트를 내 컴퓨터 시간으로 표시
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
-let state = { symbol: "BTCUSDT", tf: "1m", candles: [], ws: null, pingTimer: null, open24: null };
+let state = { symbol: "BTCUSDT", tf: "1D", candles: [], ws: null, pingTimer: null, open24: null };
 
 // ---------- 차트 ----------
 const baseOpts = {
