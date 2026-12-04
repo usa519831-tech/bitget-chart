@@ -37,15 +37,15 @@
   .split::after { content:""; position:absolute; left:0; right:0; top:3px; height:1px; background:var(--line); }
   .split:hover::after, .split.drag::after { top:2px; height:3px; background:#f0b90b; }
   @media (pointer:coarse) { .split { height:14px; } .split::after { top:6px; } .split:hover::after, .split.drag::after { top:5px; } }
-  #layMenu { position:fixed; right:12px; top:56px; z-index:40; width:250px; max-width:calc(100vw - 24px);
+  :is(#layMenu,#tlMenu) { position:fixed; right:12px; top:56px; z-index:40; width:250px; max-width:calc(100vw - 24px);
              background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
              box-shadow:0 8px 24px rgba(0,0,0,.5); }
-  #layMenu .rsTop { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
-  #layMenu .rsTop b { margin-right:auto; }
-  #layMenu .rsTop button { padding:3px 8px; font-size:12px; cursor:pointer; }
-  #layMenu label { display:flex; justify-content:space-between; align-items:center; padding:5px 0; }
-  #layMenu input[type=checkbox] { width:18px; height:18px; }
-  #layMenu small { display:block; color:var(--muted); margin-top:6px; line-height:1.5; }
+  :is(#layMenu,#tlMenu) .rsTop { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  :is(#layMenu,#tlMenu) .rsTop b { margin-right:auto; }
+  :is(#layMenu,#tlMenu) .rsTop button { padding:3px 8px; font-size:12px; cursor:pointer; }
+  :is(#layMenu,#tlMenu) label { display:flex; justify-content:space-between; align-items:center; padding:5px 0; }
+  :is(#layMenu,#tlMenu) input[type=checkbox] { width:18px; height:18px; }
+  :is(#layMenu,#tlMenu) small { display:block; color:var(--muted); margin-top:6px; line-height:1.5; }
   #macdPane { flex:1.2; }
   :root { --rsi:#ab47bc; }
   .chip { padding:3px 7px; border-radius:4px; background:var(--bg); border:1px solid var(--line);
@@ -90,6 +90,10 @@
   #cfgBtn { display:none; }
   .paneBtns { position:absolute; top:4px; right:88px; z-index:4; display:flex; gap:4px; }
   .paneBtns button { padding:1px 7px; font-size:12px; color:var(--muted); background:var(--panel); cursor:pointer; }
+  .paneBtns button.on { color:#ffb300; border-color:#ffb300; }
+  #tlMenu input[type=color] { width:44px; height:26px; padding:1px 2px; cursor:pointer; }
+  #tlMenu .tlRow { display:flex; gap:6px; margin-top:8px; }
+  #tlMenu .tlRow button { flex:1; padding:5px 4px; font-size:12px; cursor:pointer; }
   .paneCfg { position:absolute; top:4px; right:88px; z-index:4; padding:1px 7px; font-size:12px; color:var(--muted);
              background:var(--panel); cursor:pointer; }
   #rsCfg { position:fixed; right:12px; bottom:12px; z-index:40; width:300px; max-height:80vh; overflow:auto;
@@ -113,6 +117,7 @@
     #main { flex:2.2; }
     #toasts { right:8px; left:8px; bottom:8px; max-width:none; }
     #rsCfg { left:8px; right:8px; width:auto; }
+    .paneBtns { top:26px; }   /* 좁은 화면에서는 범례 글자와 겹치지 않게 한 줄 아래로 */
   }
   .legend { position:absolute; left:10px; top:6px; z-index:3; pointer-events:none;
             font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
@@ -148,7 +153,7 @@
 </header>
 <div id="favBar"></div>
 <div id="wrap">
-  <div id="main"><div class="legend" id="legMain"></div><div class="paneBtns"><button id="fitBtn" title="가격축을 지금 종목에 맞게 자동으로 맞추고 최근 봉으로 이동">⤢ 자동</button><button id="ictCfgBtn" title="ICT 갭·불균형 설정">ICT ⚙</button></div></div>
+  <div id="main"><div class="legend" id="legMain"></div><div class="paneBtns"><button id="fitBtn" title="가격축을 지금 종목에 맞게 자동으로 맞추고 최근 봉으로 이동">⤢ 자동</button><button id="tlBtn" title="추세선 긋기: 누른 뒤 차트에서 두 점을 차례로 누르세요 (Esc 취소)">╱ 추세선</button><button id="tlMenuBtn" title="추세선 메뉴: 자동 추세선, 색, 지우기">▾</button><button id="ictCfgBtn" title="ICT 갭·불균형 설정">ICT ⚙</button></div></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
   <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
   <div id="rsPane" class="pane"><div class="legend" id="legRs"></div><button id="rsCfgBtn" class="paneCfg" title="RSI+Stoch 설정">⚙</button></div>
@@ -157,6 +162,7 @@
 <div id="toasts"></div>
 <div id="rsCfg" hidden></div>
 <div id="layMenu" hidden></div>
+<div id="tlMenu" hidden></div>
 
 <script>
 const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
@@ -711,6 +717,308 @@ function ictUpdate() {
   ictPrim.req && ictPrim.req();
 }
 
+// ---------- 추세선 ----------
+// 직접 긋기: "╱ 추세선"을 누르고 차트에서 두 점을 차례로 누른다. 봉의 고가·저가 가까이 누르면 그 값에 붙는다.
+// 선을 누르면 선택(양 끝 동그라미) → 끝점을 끌어 옮기거나 Delete 키·메뉴로 지운다.
+// 선은 종목마다 시각·가격으로 저장해서 봉 단위를 바꿔도 같은 자리에 남는다.
+// 자동 추세선: 가장 최근 고점과 그보다 높은 앞 고점을 이어 내려오는 저항선, 저점끼리 이어 올라가는 지지선
+// (두 점 사이 봉이 선을 뚫지 않은 것만). 마지막 봉 종가가 선을 넘으면 흐리게 그린다.
+const TL_STORE = "bg-lines", TL_OPT = "bg-tl";
+const mainEl = document.getElementById("main");
+let tlAll = {};
+try { tlAll = JSON.parse(localStorage.getItem(TL_STORE)) || {}; } catch {}
+const tl = { auto: false, len: 10, ext: true, color: "#ffb300" };
+try { Object.assign(tl, JSON.parse(localStorage.getItem(TL_OPT)) || {}); } catch {}
+let tlDraw = false, tlFirst = null, tlHover = null, tlSel = -1, tlDrag = null, tlAuto = [], tlAutoN = -1;
+const tlKey = () => state.market === "stock" ? "s:" + (state.stock?.code || state.symbol) : "c:" + state.symbol;
+const tlLines = () => tlAll[tlKey()] || [];
+const tlReq = () => tlPrim.req && tlPrim.req();
+function tlSave() {
+  for (const k in tlAll) if (!tlAll[k].length) delete tlAll[k];
+  try { localStorage.setItem(TL_STORE, JSON.stringify(tlAll)); localStorage.setItem(TL_OPT, JSON.stringify(tl)); } catch {}
+}
+
+// 시각 ↔ 봉 번호(소수 포함). 데이터 밖은 봉 간격으로 늘려 계산해서 미래 쪽 점도 쓸 수 있다.
+function tToL(t) {
+  const c = state.candles, n = c.length;
+  if (n < 2) return null;
+  if (t <= c[0].time) return (t - c[0].time) / (c[1].time - c[0].time);
+  if (t >= c[n - 1].time) return n - 1 + (t - c[n - 1].time) / (c[n - 1].time - c[n - 2].time);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m].time <= t) lo = m; else hi = m; }
+  return lo + (t - c[lo].time) / (c[hi].time - c[lo].time);
+}
+function lToT(l) {
+  const c = state.candles, n = c.length;
+  if (n < 2) return null;
+  if (l <= 0) return c[0].time + l * (c[1].time - c[0].time);
+  if (l >= n - 1) return c[n - 1].time + (l - n + 1) * (c[n - 1].time - c[n - 2].time);
+  const i = Math.floor(l);
+  return c[i].time + (l - i) * (c[i + 1].time - c[i].time);
+}
+function tlXY(t, p) {
+  const l = tToL(t);
+  if (l == null) return null;
+  const x = main.timeScale().logicalToCoordinate(l), y = candleS.priceToCoordinate(p);
+  return x == null || y == null ? null : { x, y };
+}
+// 화면 위치 → 점. 봉의 고가·저가에서 10px 안이면 그 값에 붙인다.
+function tlPoint(x, y) {
+  const l = main.timeScale().coordinateToLogical(x);
+  let p = candleS.coordinateToPrice(y);
+  if (l == null || p == null) return null;
+  const c = state.candles[Math.round(l)];
+  if (c) {
+    let best = 10;
+    for (const v of [c.high, c.low]) {
+      const vy = candleS.priceToCoordinate(v);
+      if (vy != null && Math.abs(vy - y) < best) { best = Math.abs(vy - y); p = v; }
+    }
+  }
+  const t = lToT(Math.round(l));
+  return t == null ? null : { t, p };
+}
+// 오른쪽 연장: 두 점을 지나는 직선을 화면 오른쪽 끝까지
+function tlEnd(a, b, ext, W) {
+  if (!ext || b.x - a.x < .5) return b;
+  const x = Math.max(W, b.x);
+  return { x, y: a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) };
+}
+function segDist(px, py, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy;
+  const u = L ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / L)) : 0;
+  return Math.hypot(px - a.x - u * dx, py - a.y - u * dy);
+}
+function tlHit(x, y) {
+  const W = mainEl.clientWidth - main.priceScale("right").width(), ls = tlLines();   // 위 차트는 시간축을 숨겨서 timeScale().width()가 0
+  let best = -1, bd = 8;
+  ls.forEach((ln, i) => {
+    const a = tlXY(ln.t1, ln.p1), b = tlXY(ln.t2, ln.p2);
+    if (!a || !b) return;
+    const d = segDist(x, y, a, tlEnd(a, b, tl.ext, W));
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+function tlAutoCompute() {
+  const c = state.candles, n = c.length, L = tl.len;
+  if (!tl.auto || n < L * 3) return [];
+  const ph = [], pl = [];
+  for (let i = L; i < n - L; i++) {
+    let hi = true, lo = true;
+    for (let j = i - L; j <= i + L && (hi || lo); j++) {
+      if (j === i) continue;
+      if (j < i ? c[j].high > c[i].high : c[j].high >= c[i].high) hi = false;
+      if (j < i ? c[j].low < c[i].low : c[j].low <= c[i].low) lo = false;
+    }
+    if (hi) ph.push(i);
+    if (lo) pl.push(i);
+  }
+  // 두 점 사이 봉의 몸통(시가·종가)이 선을 넘지 않아야 한다 (꼬리는 살짝 넘어도 된다)
+  const fit = (piv, up) => {
+    for (let b = piv.length - 1; b >= Math.max(1, piv.length - 3); b--) {
+      const i2 = piv[b], v2 = up ? c[i2].low : c[i2].high;
+      for (let a = b - 1; a >= 0; a--) {
+        const i1 = piv[a], v1 = up ? c[i1].low : c[i1].high;
+        if (up ? v1 >= v2 : v1 <= v2) continue;   // 지지선은 올라가고 저항선은 내려가야 한다
+        const s = (v2 - v1) / (i2 - i1);
+        let ok = true;
+        for (let k = i1 + 1; k < i2 && ok; k++) {
+          const y = v1 + s * (k - i1);
+          if (up ? Math.min(c[k].open, c[k].close) < y : Math.max(c[k].open, c[k].close) > y) ok = false;
+        }
+        if (!ok) continue;
+        const yNow = v1 + s * (n - 1 - i1), cl = c[n - 1].close;
+        return { l1: i1, p1: v1, l2: i2, p2: v2, up, broken: up ? cl < yNow : cl > yNow };
+      }
+    }
+    return null;
+  };
+  return [fit(ph, false), fit(pl, true)].filter(Boolean);
+}
+function tlAutoUpdate(force) {
+  if (!force && state.candles.length === tlAutoN) return;   // 새 봉이 생길 때만 다시 계산
+  tlAutoN = state.candles.length;
+  tlAuto = tlAutoCompute();
+  tlReq();
+}
+function tlReset() { tlFirst = tlHover = null; tlSel = -1; tlAuto = []; tlAutoN = -1; tlSetDraw(false); }
+
+const tlPrim = {
+  req: null,
+  attached(p) { this.req = p.requestUpdate; }, detached() { this.req = null; },
+  updateAllViews() {},
+  paneViews() { return [this.view]; },
+  view: { zOrder: () => "top", renderer: () => ({ draw: t => tlPrim.draw(t) }) },
+  draw(target) {
+    if (!state.candles.length) return;
+    const ts = main.timeScale();
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      const W = mediaSize.width;
+      const stroke = (a, b, col, w, dash) => {
+        ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      };
+      const dot = (q, col) => {
+        ctx.setLineDash([]); ctx.fillStyle = css("--bg"); ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(q.x, q.y, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      };
+      ctx.save(); ctx.lineCap = "round";
+      for (const ln of tlAuto) {
+        const a = { x: ts.logicalToCoordinate(ln.l1), y: candleS.priceToCoordinate(ln.p1) };
+        const b = { x: ts.logicalToCoordinate(ln.l2), y: candleS.priceToCoordinate(ln.p2) };
+        if ([a.x, a.y, b.x, b.y].some(v => v == null)) continue;
+        const col = hexA(ln.up ? "#26a69a" : "#ef5350", ln.broken ? .4 : .9);
+        stroke(a, tlEnd(a, b, true, W), col, 1.5, [6, 4]);
+      }
+      tlLines().forEach((ln, i) => {
+        const a = tlXY(ln.t1, ln.p1), b = tlXY(ln.t2, ln.p2);
+        if (!a || !b) return;
+        stroke(a, tlEnd(a, b, tl.ext, W), ln.c || tl.color, i === tlSel ? 3 : 2, []);
+        if (i === tlSel) { dot(a, ln.c || tl.color); dot(b, ln.c || tl.color); }
+      });
+      if (tlDraw && tlFirst) {
+        const a = tlXY(tlFirst.t, tlFirst.p);
+        if (a) {
+          const b = tlHover && tlXY(tlHover.t, tlHover.p);
+          if (b) stroke(a, b, tl.color, 2, [5, 4]);
+          dot(a, tl.color);
+        }
+      }
+      ctx.restore();
+    });
+  },
+};
+candleS.attachPrimitive(tlPrim);
+
+function tlSetDraw(on) {
+  tlDraw = on; tlFirst = tlHover = null;
+  document.getElementById("tlBtn").classList.toggle("on", on);
+  document.getElementById("main").style.cursor = on ? "crosshair" : "";
+  tlReq();
+}
+function tlDelete(i) {
+  const ls = tlAll[tlKey()];
+  if (!ls || !ls[i]) return;
+  ls.splice(i, 1); tlSel = -1; tlSave(); tlReq();
+  if (!document.getElementById("tlMenu").hidden) buildTlMenu();
+}
+document.getElementById("tlBtn").onclick = () => tlSetDraw(!tlDraw);
+
+// 차트 라이브러리의 클릭 이벤트는 빠르게 두 번 누르면 가끔 빠져서, 누름·뗌을 직접 본다 (살짝 움직인 것까지 탭으로)
+function tlTap(x, y) {
+  if (tlDraw) {
+    const q = tlPoint(x, y);
+    if (!q) return;
+    if (!tlFirst) { tlFirst = q; tlReq(); return; }
+    const [a, b] = tlFirst.t <= q.t ? [tlFirst, q] : [q, tlFirst];
+    if (a.t !== b.t || a.p !== b.p) {
+      (tlAll[tlKey()] ||= []).push({ t1: a.t, p1: a.p, t2: b.t, p2: b.p, c: tl.color });
+      tlSel = tlLines().length - 1; tlSave();
+    }
+    tlSetDraw(false);
+    return;
+  }
+  const hit = tlHit(x, y);
+  if (hit !== tlSel) { tlSel = hit; tlReq(); }
+}
+main.subscribeCrosshairMove(p => {
+  if (!tlDraw || !tlFirst || !p.point) return;
+  tlHover = tlPoint(p.point.x, p.point.y); tlReq();
+});
+
+// 선택한 선의 끝점 끌기 (끄는 동안은 차트가 따라 움직이지 않게)
+const relXY = e => { const r = mainEl.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+let tlDown = null;
+const onChart = e => !e.target.closest("button, .legend") && e.target.closest("#main");
+mainEl.addEventListener("pointerdown", e => {
+  if (!onChart(e) || !e.isPrimary) return;
+  const { x, y } = relXY(e);
+  tlDown = { x, y, t: Date.now() };
+  const ln = tlLines()[tlSel];
+  if (!ln || tlDraw) return;
+  for (const k of [1, 2]) {
+    const h = tlXY(ln["t" + k], ln["p" + k]);
+    if (h && Math.hypot(h.x - x, h.y - y) < 14) {
+      tlDrag = k;
+      main.applyOptions({ handleScroll: false, handleScale: false });
+      e.preventDefault();
+      return;
+    }
+  }
+}, true);
+window.addEventListener("pointermove", e => {
+  if (!tlDrag) return;
+  const ln = tlLines()[tlSel], { x, y } = relXY(e), q = tlPoint(x, y);
+  if (!ln || !q) return;
+  ln["t" + tlDrag] = q.t; ln["p" + tlDrag] = q.p; tlReq();
+});
+window.addEventListener("pointerup", e => {
+  const d = tlDown; tlDown = null;
+  if (!tlDrag) {
+    if (!d || !e.isPrimary) return;
+    const { x, y } = relXY(e);
+    const W = mainEl.clientWidth - main.priceScale("right").width();
+    if (Math.hypot(x - d.x, y - d.y) < 8 && Date.now() - d.t < 700 && x < W) tlTap(x, y);
+    return;
+  }
+  const ln = tlLines()[tlSel];
+  if (ln && ln.t1 > ln.t2) [ln.t1, ln.p1, ln.t2, ln.p2] = [ln.t2, ln.p2, ln.t1, ln.p1];
+  tlSave(); tlReq();
+  main.applyOptions({ handleScroll: true, handleScale: true });
+  tlDrag = null;
+});
+document.addEventListener("keydown", e => {
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (e.key === "Escape") { if (tlDraw) tlSetDraw(false); else if (tlSel >= 0) { tlSel = -1; tlReq(); } }
+  if ((e.key === "Delete" || e.key === "Backspace") && tlSel >= 0) { e.preventDefault(); tlDelete(tlSel); }
+});
+
+function buildTlMenu() {
+  const box = document.getElementById("tlMenu"); box.innerHTML = "";
+  const top = document.createElement("div"); top.className = "rsTop"; top.innerHTML = "<b>추세선</b>";
+  const close = document.createElement("button"); close.type = "button"; close.textContent = "닫기";
+  close.onclick = () => { box.hidden = true; };
+  top.appendChild(close); box.appendChild(top);
+  const row = (text, input) => { const l = document.createElement("label"); l.textContent = text; l.appendChild(input); box.appendChild(l); };
+  const chk = (key, text, after) => {
+    const i = document.createElement("input"); i.type = "checkbox"; i.checked = tl[key];
+    i.onchange = () => { tl[key] = i.checked; tlSave(); after(); };
+    row(text, i);
+  };
+  chk("auto", "자동 추세선 (고점·저점 잇기)", () => tlAutoUpdate(true));
+  const len = document.createElement("select");
+  [[5, "짧게 (5봉)"], [10, "보통 (10봉)"], [20, "길게 (20봉)"]].forEach(([v, t]) => len.add(new Option(t, v, false, tl.len === v)));
+  len.onchange = () => { tl.len = +len.value; tlSave(); tlAutoUpdate(true); };
+  row("자동 고점·저점 기준", len);
+  chk("ext", "직접 그은 선 오른쪽으로 늘리기", tlReq);
+  const col = document.createElement("input"); col.type = "color"; col.value = tl.color;
+  col.oninput = () => {
+    tl.color = col.value;
+    const ln = tlLines()[tlSel]; if (ln) ln.c = col.value;
+    tlSave(); tlReq();
+  };
+  row(tlSel >= 0 ? "선 색 (선택한 선도 바뀜)" : "선 색", col);
+  const btns = document.createElement("div"); btns.className = "tlRow";
+  const del = document.createElement("button"); del.type = "button"; del.textContent = "선택한 선 지우기";
+  del.disabled = tlSel < 0; del.onclick = () => tlDelete(tlSel);
+  const all = document.createElement("button"); all.type = "button"; all.textContent = `이 종목 선 모두 지우기 (${tlLines().length})`;
+  all.disabled = !tlLines().length;
+  all.onclick = () => { if (confirm("이 종목에 그은 추세선을 모두 지울까요?")) { delete tlAll[tlKey()]; tlSel = -1; tlSave(); tlReq(); buildTlMenu(); } };
+  btns.append(del, all); box.appendChild(btns);
+  const help = document.createElement("small");
+  help.innerHTML = "╱ 추세선을 누르고 차트에서 두 점을 누르면 선이 생깁니다. 봉의 고가·저가 가까이 누르면 그 값에 붙습니다.<br>" +
+    "선을 누르면 선택되고, 양 끝 동그라미를 끌어 옮길 수 있습니다. Delete 키로도 지웁니다.<br>" +
+    "자동 추세선: 빨간 점선은 내려오는 저항선, 초록 점선은 올라가는 지지선. 흐리면 이미 뚫린 선입니다.";
+  box.appendChild(help);
+}
+document.getElementById("tlMenuBtn").onclick = () => {
+  const box = document.getElementById("tlMenu");
+  if (box.hidden) { buildTlMenu(); document.getElementById("layMenu").hidden = true; }
+  box.hidden = !box.hidden;
+};
+
 const ICT_FIELDS = [
   ["show", "ICT 박스 표시", "bool"],
   ["h", "Volume Imbalance (VI)"], ["viType", "VI 종류", ["None", "Classic", "Advanced"]], ["viMax", "VI 최대 개수", "int"],
@@ -886,7 +1194,7 @@ function drawAll() {
   kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
   dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
   candleS.setMarkers(crossMarkers());
-  drawIndicators(true); rsDraw(true); ictUpdate();
+  drawIndicators(true); rsDraw(true); ictUpdate(); tlAutoUpdate(true);
   header(); legend();
 }
 
@@ -900,7 +1208,7 @@ function drawLast() {
   stochCache[stochCache.length - 1] = s;
   kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
   dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
-  drawIndicators(false); rsDraw(false); ictUpdate();
+  drawIndicators(false); rsDraw(false); ictUpdate(); tlAutoUpdate(false);
   header(); legend();
 }
 
@@ -1109,7 +1417,7 @@ async function start() {
   document.getElementById("srcName").textContent = state.market === "stock"
     ? `${state.stock.code} · ${state.stock.market}` : venueName(state.venue);
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
-  rsiCache = []; macdCache = []; rsReset(); ictUpdate();
+  rsiCache = []; macdCache = []; rsReset(); ictUpdate(); tlReset();
   autoFit(true);   // 새 종목·봉은 가격대가 달라서 축을 다시 자동으로
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
@@ -1756,7 +2064,7 @@ function buildLayMenu() {
 }
 document.getElementById("layBtn").onclick = () => {
   const box = document.getElementById("layMenu");
-  if (box.hidden) buildLayMenu();
+  if (box.hidden) { buildLayMenu(); document.getElementById("tlMenu").hidden = true; }
   box.hidden = !box.hidden;
 };
 applyLayout();
