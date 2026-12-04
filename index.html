@@ -727,15 +727,29 @@ const TL_STORE = "bg-lines", TL_OPT = "bg-tl";
 const mainEl = document.getElementById("main");
 let tlAll = {};
 try { tlAll = JSON.parse(localStorage.getItem(TL_STORE)) || {}; } catch {}
-const tl = { auto: false, len: 10, ext: true, color: "#ffb300" };
+const tl = { auto: true, len: 10, ext: true, color: "#ffb300" };
 try { Object.assign(tl, JSON.parse(localStorage.getItem(TL_OPT)) || {}); } catch {}
 let tlDraw = false, tlFirst = null, tlHover = null, tlSel = -1, tlDrag = null, tlAuto = [], tlAutoN = -1;
 const tlKey = () => state.market === "stock" ? "s:" + (state.stock?.code || state.symbol) : "c:" + state.symbol;
 const tlLines = () => tlAll[tlKey()] || [];
 const tlReq = () => tlPrim.req && tlPrim.req();
-function tlSave() {
+let tlT = 0;   // 마지막으로 고친 시각 (동기화할 때 더 새 쪽을 쓴다)
+let tlLegacy = false;   // 동기화 전 버전에서 그은 선: 처음 한 번은 저장소와 합친다
+try {
+  tlT = +(localStorage.getItem("bg-lines-t") || 0);
+  tlLegacy = !tlT && !!(localStorage.getItem(TL_STORE) || localStorage.getItem(TL_OPT));
+} catch {}
+function tlStore() {
   for (const k in tlAll) if (!tlAll[k].length) delete tlAll[k];
-  try { localStorage.setItem(TL_STORE, JSON.stringify(tlAll)); localStorage.setItem(TL_OPT, JSON.stringify(tl)); } catch {}
+  try {
+    localStorage.setItem(TL_STORE, JSON.stringify(tlAll)); localStorage.setItem(TL_OPT, JSON.stringify(tl));
+    localStorage.setItem("bg-lines-t", String(tlT));
+  } catch {}
+}
+let tlPushTimer = 0;
+function tlSave() {   // 사용자가 고쳤을 때: 저장하고, 동기화 중이면 잠시 뒤 저장소에도 올린다
+  tlT = Date.now(); tlStore();
+  clearTimeout(tlPushTimer); tlPushTimer = setTimeout(() => pushLines(), 1500);
 }
 
 // 시각 ↔ 봉 번호(소수 포함). 데이터 밖은 봉 간격으로 늘려 계산해서 미래 쪽 점도 쓸 수 있다.
@@ -948,6 +962,12 @@ mainEl.addEventListener("pointerdown", e => {
     }
   }
 }, true);
+mainEl.addEventListener("touchmove", e => { if (tlDrag && e.cancelable) e.preventDefault(); }, { passive: false });
+window.addEventListener("pointercancel", () => {
+  tlDown = null;
+  if (!tlDrag) return;
+  tlDrag = null; tlSave(); tlReq(); main.applyOptions({ handleScroll: true, handleScale: true });
+});
 window.addEventListener("pointermove", e => {
   if (!tlDrag) return;
   const ln = tlLines()[tlSel], { x, y } = relXY(e), q = tlPoint(x, y);
@@ -1010,7 +1030,8 @@ function buildTlMenu() {
   const help = document.createElement("small");
   help.innerHTML = "╱ 추세선을 누르고 차트에서 두 점을 누르면 선이 생깁니다. 봉의 고가·저가 가까이 누르면 그 값에 붙습니다.<br>" +
     "선을 누르면 선택되고, 양 끝 동그라미를 끌어 옮길 수 있습니다. Delete 키로도 지웁니다.<br>" +
-    "자동 추세선: 빨간 점선은 내려오는 저항선, 초록 점선은 올라가는 지지선. 흐리면 이미 뚫린 선입니다.";
+    "자동 추세선: 빨간 점선은 내려오는 저항선, 초록 점선은 올라가는 지지선. 흐리면 이미 뚫린 선입니다.<br>" +
+    "☁ 동기화 코드를 넣은 기기끼리는 그은 선과 이 설정이 같아집니다 (1분마다, 또는 화면을 다시 열 때).";
   box.appendChild(help);
 }
 document.getElementById("tlMenuBtn").onclick = () => {
@@ -1904,7 +1925,40 @@ async function linkSync() {
     favs = [...(d.favs || []), ...favs.filter(f => !keys.has(favKey(f)))];
   } catch {}
   favT = Date.now(); saveFavs(); renderFavs(); refreshFavQuotes(); pushFavs();
+  pullLines(true);
 }
+// 추세선도 같은 동기화 코드로 맞춘다 (api/favs.js?kind=lines)
+async function pushLines() {
+  if (!syncId) return;
+  try {
+    await fetch(`${FAV_API}?kind=lines&id=${syncId}`, { method: "POST", headers: { "Content-Type": "text/plain" },
+                                                       body: JSON.stringify({ lines: tlAll, opt: tl, t: tlT }) });
+  } catch {}
+}
+async function pullLines(merge) {
+  if (!syncId) return;
+  try {
+    const r = await fetch(`${FAV_API}?kind=lines&id=${syncId}`, { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || typeof d.lines !== "object" || typeof d.t !== "number") return;   // 저장소가 옛 버전이면 건드리지 않는다
+    if (tlLegacy) { tlLegacy = false; merge = true; }
+    if (merge) {   // 처음 연결: 양쪽 선을 합친다
+      for (const k in d.lines || {}) {
+        const have = new Set((tlAll[k] || []).map(l => JSON.stringify([l.t1, l.p1, l.t2, l.p2])));
+        tlAll[k] = [...(tlAll[k] || []), ...d.lines[k].filter(l => !have.has(JSON.stringify([l.t1, l.p1, l.t2, l.p2])))];
+      }
+      tlSel = -1; tlSave(); tlAutoUpdate(true); return;
+    }
+    if (d.t > tlT) {
+      tlAll = d.lines || {}; Object.assign(tl, d.opt || {}); tlT = d.t; tlStore();
+      if (tlSel >= tlLines().length) tlSel = -1;
+      tlAutoUpdate(true);
+      if (!document.getElementById("tlMenu").hidden) buildTlMenu();
+    } else if (d.t < tlT) pushLines();
+  } catch {}
+}
+
 function renderSyncBtn() {
   const b = document.getElementById("syncBtn"); if (!b) return;
   b.textContent = !syncId ? "☁ 동기화" : syncState === "err" ? "☁ 동기화 오류" : "☁ 동기화됨";
@@ -1989,9 +2043,9 @@ async function refreshFavQuotes() {
 }
 
 document.getElementById("favBtn").onclick = toggleFav;
-setInterval(() => { pullFavs(); refreshFavQuotes(); }, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { pullFavs(); refreshFavQuotes(); } });
-renderFavs(); pullFavs(); refreshFavQuotes();
+setInterval(() => { pullFavs(); pullLines(); refreshFavQuotes(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { pullFavs(); pullLines(); refreshFavQuotes(); } });
+renderFavs(); pullFavs(); pullLines(); refreshFavQuotes();
 
 // ---------- 창 보기·크기 ----------
 // 창 사이 경계선을 끌면 위아래 창 높이가 바뀐다. 켜고 끈 창과 높이는 이 기기에 저장된다.
