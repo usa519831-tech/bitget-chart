@@ -165,7 +165,7 @@
 <div id="tlMenu" hidden></div>
 
 <script>
-const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
+const TFS = [["1m","1분"],["5m","5분"],["15m","15분"],["30m","30분"],["1H","1시간"],["3H","3시간"],["4H","4시간"],["1D","일"],["3D","3일"],["1W","주"]];
 const STORE = "bg-chart-v2";
 const TZ = -new Date().getTimezoneOffset() * 60;   // 차트를 내 컴퓨터 시간으로 표시
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -1301,6 +1301,21 @@ const MORE_PAGES = 3;                                   // 분·시간봉: 200�
 // 선물(USDT-FUTURES)에 없는 코인(예: MTX)은 현물(SPOT) 시세로 그린다. 현물은 봉 단위 이름이 다르다.
 const SPOT_TF = { "1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1H": "1h", "4H": "4h",
                   "1D": "1Dutc", "3D": "3Dutc", "1W": "1Wutc" };   // 일·3일·주봉은 모두 UTC 0시 기준으로 맞춘다
+// 비트겟에 없는 봉은 작은 봉을 받아 묶는다: 3시간봉 = 1시간봉 3개 (UTC 0·3·6…시 기준, 한국시간 9·12·15…시)
+const AGG = { "3H": { src: "1H", step: 3600000, n: 3 } };
+const srcTf = tf => AGG[tf]?.src || tf;
+function toCandles(rows, tf) {
+  const cs = rows.map(toCandle).sort((a, b) => a.time - b.time), a = AGG[tf];
+  if (!a) return cs;
+  const L = a.step * a.n / 1000, out = [];
+  for (const c of cs) {
+    const t = Math.floor((c.time - TZ) / L) * L + TZ, cur = out[out.length - 1];
+    if (cur && cur.time === t) {
+      cur.high = Math.max(cur.high, c.high); cur.low = Math.min(cur.low, c.low); cur.close = c.close; cur.volume += c.volume;
+    } else out.push({ ...c, time: t });
+  }
+  return out;
+}
 const venueOf = {};   // 심볼 → "spot" (선물에 없다고 확인된 코인)
 const NO_SYMBOL = "40034";   // 비트겟: 그런 심볼 없음
 function bgUrl(path, sym, tf, venue) {
@@ -1313,7 +1328,7 @@ const venueName = v => v === "spot" ? "비트겟 현물" : "비트겟 선물";
 const cryptoDec = p => p >= 10 ? 2 : p >= 1 ? 4 : Math.min(8, Math.ceil(-Math.log10(p)) + 3);
 
 async function bgCandles(path, extra) {
-  const u = bgUrl(path, state.symbol, state.tf, state.venue) + "&" + extra;
+  const u = bgUrl(path, state.symbol, srcTf(state.tf), state.venue) + "&" + extra;
   for (let attempt = 0; ; attempt++) {   // 너무 자주 부르면 가끔 거절하므로 두 번까지 다시 시도
     try {
       const j = await (await fetch(u)).json();
@@ -1339,7 +1354,7 @@ async function loadHistory() {
       add(await bgCandles("candles", "limit=1000"));
     }
     const oldest = () => Math.min(...m.keys());
-    const show = () => { state.candles = [...m.values()].map(toCandle).sort((a, b) => a.time - b.time); };
+    const show = () => { state.candles = toCandles([...m.values()], tf); state.rawMap = m; };
     if (sym !== state.symbol || tf !== state.tf) return false;
     show(); drawAll(); main.timeScale().scrollToRealTime();   // 최근 봉부터 먼저 보여 준다
     if (HIST_PAGES[tf]) {
@@ -1353,7 +1368,7 @@ async function loadHistory() {
         if (pages.every(p => p && p.length === 0)) break;   // 상장 전 구간까지 왔다
       }
     } else {
-      for (let i = 0; i < MORE_PAGES; i++) {
+      for (let i = 0; i < (AGG[tf] ? MORE_PAGES * AGG[tf].n + 1 : MORE_PAGES); i++) {   // 묶는 봉은 그만큼 더 받는다
         const before = m.size;
         add(await bgCandles("history-candles", `endTime=${oldest()}&limit=200`).catch(() => []));
         if (m.size === before) break;
@@ -1382,7 +1397,7 @@ function connect() {
   state.ws = ws;
   const spot = state.venue === "spot", instType = spot ? "SPOT" : "USDT-FUTURES";
   // 현물 일·3일·주봉은 REST(1Dutc 등)와 같은 UTC 기준 채널을 받아야 봉 시각이 맞는다
-  const candleCh = "candle" + state.tf + (spot && ["1D", "3D", "1W"].includes(state.tf) ? "utc" : "");
+  const candleCh = "candle" + srcTf(state.tf) + (spot && ["1D", "3D", "1W"].includes(state.tf) ? "utc" : "");
   const args = [
     { instType, channel: candleCh, instId: state.symbol },
     { instType, channel: "ticker", instId: state.symbol },
@@ -1410,7 +1425,17 @@ function connect() {
       return;
     }
     if (ch !== candleCh) return;
-    const rows = data.map(toCandle).sort((a, b) => a.time - b.time);
+    let rows;
+    const a = AGG[state.tf];
+    if (a) {   // 들어온 1시간봉을 모아 두고, 그 봉이 속한 3시간봉을 다시 만든다
+      const raw = state.rawMap || (state.rawMap = new Map()), L = a.step * a.n, buckets = new Set();
+      data.forEach(r => { raw.set(+r[0], r); buckets.add(Math.floor(+r[0] / L) * L); });
+      rows = [...buckets].sort((x, y) => x - y).map(b => {
+        const part = [];
+        for (let t = b; t < b + L; t += a.step) if (raw.has(t)) part.push(raw.get(t));
+        return toCandles(part, state.tf)[0];
+      });
+    } else rows = data.map(toCandle).sort((a, b) => a.time - b.time);
     if (msg.action === "snapshot" && state.candles.length === 0) {
       state.candles = rows; drawAll(); main.timeScale().scrollToRealTime(); return;
     }
@@ -1429,7 +1454,7 @@ function connect() {
 async function start() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   clearInterval(state.pingTimer); clearInterval(state.poll);
-  state.candles = []; stochCache = []; state.chgPct = null; state.open24 = null;
+  state.candles = []; state.rawMap = null; stochCache = []; state.chgPct = null; state.open24 = null;
   state.dec = state.market === "stock" && state.stock?.currency === "KRW" ? 0 : null;
   state.venue = venueOf[state.symbol] || "futures";
   document.getElementById("chg").textContent = "";
@@ -1467,9 +1492,9 @@ TFS.forEach(([tf, label]) => {
 // 깃허브 주소에서 열면 Vercel 의 /api 를 부른다.
 const STOCK_PROXY_REMOTE = "https://bitget-chart.vercel.app/api";   // Vercel 주소
 const PROXY = location.hostname.endsWith("github.io") ? STOCK_PROXY_REMOTE : "/api";
-// 화면 봉 → 야후 봉 단위, 받을 기간, 묶을 개수(4시간·3일은 야후에 없어서 1시간·일봉을 묶는다)
+// 화면 봉 → 야후 봉 단위, 받을 기간, 묶을 개수(3·4시간·3일은 야후에 없어서 1시간·일봉을 묶는다)
 const YTF = { "1m": ["1m", "5d"], "5m": ["5m", "60d"], "15m": ["15m", "60d"], "30m": ["30m", "60d"],
-              "1H": ["60m", "730d"], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1wk", "max"] };
+              "1H": ["60m", "730d"], "3H": ["60m", "730d", 3], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1wk", "max"] };
 const YSHORT = { "1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "60m": "5d", "1d": "5d", "1wk": "1mo" };
 
 const esc = t => String(t).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
