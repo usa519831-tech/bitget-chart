@@ -36,7 +36,7 @@ async function bars(sym, tf) {
   (d.timestamp || []).forEach((t, i) => {
     if (q.close[i] == null || q.open[i] == null) return;
     const day = Math.floor((t + off) / 86400);
-    if (!n || !cur || cnt === n || (iv === "60m" && day !== cur.day) || (n === "w" && week(day) !== week(cur.day))) { cur = { t, day, h: q.high[i], l: q.low[i], c: q.close[i] }; out.push(cur); cnt = 1; return; }
+    if (!n || !cur || cnt === n || (iv === "60m" && day !== cur.day) || (n === "w" && week(day) !== week(cur.day))) { cur = { t, day, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i] }; out.push(cur); cnt = 1; return; }
     cur.h = Math.max(cur.h, q.high[i]); cur.l = Math.min(cur.l, q.low[i]); cur.c = q.close[i]; cnt++;
   });
   if (!out.length) return null;
@@ -46,7 +46,7 @@ async function bars(sym, tf) {
   const friClose = (last.day - (last.day + 4) % 7 + 5) * 86400 + 16 * 3600 - off;   // 그 주 금요일 장 마감
   const live = n === "w" ? now < friClose : iv === "1d" ? today || (!!n && cnt < n) : today && now < last.t + SEC[iv] * (n || 1);
   const s = out.slice(-250), f = v => +v.toPrecision(8);
-  return { t: s.map(x => x.t), h: s.map(x => f(x.h)), l: s.map(x => f(x.l)), c: s.map(x => f(x.c)), live };
+  return { t: s.map(x => x.t), o: s.map(x => f(x.o)), h: s.map(x => f(x.h)), l: s.map(x => f(x.l)), c: s.map(x => f(x.c)), live };
 }
 
 export default async function handler(req, res) {
