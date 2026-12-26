@@ -250,6 +250,7 @@
   .ln input[type=checkbox]::after { content:""; position:absolute; left:3px; top:3px; width:21px; height:21px; border-radius:50%; background:#fff; transition:transform .15s; }
   .ln input[type=checkbox]:checked { background:var(--up); } .ln input[type=checkbox]:checked::after { transform:translateX(19px); }
   .ln.sc { flex-wrap:wrap; padding:8px 0; } .ln.sc .g { flex:1 0 96px; } .ln.sc .set { display:flex; align-items:center; gap:6px; margin-left:auto; }
+  .ln.sc .set[hidden] { display:none; } .ln.sc .set:empty { display:none; }
   .ln.sc select, .scSel select { font-size:16px; padding:6px 8px; min-height:36px; } .ln.sc input.num { min-height:36px; } .ln.sc.off .set { opacity:.4; }
   .scSel { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:4px 0 6px; } .scSel label { font-size:12.5px; color:var(--muted); } .scSel select { display:block; width:100%; margin-top:4px; }
   .scBar { height:4px; border-radius:2px; background:#2b2c30; margin:10px 0 2px; overflow:hidden; } .scBar i { display:block; height:100%; background:#f0b90b; transition:width .3s; }
@@ -685,6 +686,8 @@ function lmSrc(b, s) {
   const { open: o, high: h, low: l, close: c } = b;
   return { open: o, high: h, low: l, close: c, hl2: (h + l) / 2, hlc3: (h + l + c) / 3, ohlc4: (o + h + l + c) / 4, hlcc4: (h + l + c + c) / 4 }[s];
 }
+// a 봉에서 b 봉으로 오면서 종가가 z(시가·0·시그널)를 위로(k>0)·아래로 지났는지
+const lmDir = (a, b, k, z) => { const p = a.close - z(a), q = b.close - z(b); return k > 0 ? p <= 0 && q > 0 : p >= 0 && q < 0; };
 function lmCompute(cs) {
   const v = cs.map(c => lmSrc(c, lm.src)), f = emaOf(v, lm.fast), s = emaOf(v, lm.slow), g = emaOf(cs.map(c => c.high - c.low), lm.slow);
   const x = v.map((_, i) => f[i] == null || s[i] == null || !g[i] ? null : (f[i] - s[i]) / g[i] * 100);
@@ -701,7 +704,7 @@ function lmCompute(cs) {
   const sig = emaOf(ha.map(h => h && lmSrc(h, lm.sigSrc)), lm.sigLen);
   const out = cs.map((c, i) => ({ time: c.time, ...(ha[i] || {}), sig: sig[i], hist: ha[i] && sig[i] != null ? ha[i].close - sig[i] : null }));
   // 신호: 봉이 뒤집히거나 0선·시그널선을 지날 때
-  const dir = (a, b, k, z) => { const p = a.close - z(a), q = b.close - z(b); return k > 0 ? p <= 0 && q > 0 : p >= 0 && q < 0; };
+  const dir = lmDir;
   out.forEach((b, i) => {
     const a = out[i - 1]; if (!a || a.close == null || b.close == null) return;
     const up = dir(a, b, 1, r => r.open), dn = dir(a, b, -1, r => r.open);
@@ -3194,17 +3197,26 @@ function openTech() {
 }
 
 // ---------- 조건 검색 (스크리너) ----------
-// 고른 시장의 코인·미국 주식마다 봉을 받아 스토캐스틱·RSI·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 종목만 보여 준다.
+// 고른 시장의 코인·미국 주식마다 봉을 받아 스토캐스틱·RSI·Lance MACD·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 종목만 보여 준다.
 const SC_STORE = "bg-scan", SC_OPS = [["lt", "아래"], ["gt", "위"], ["up", "위로 돌파"], ["dn", "아래로 돌파"]];
 const SC_TECH = [["b2", "강한 매수"], ["b1", "매수 이상"], ["n", "중립"], ["s1", "매도 이상"], ["s2", "강한 매도"]];
+// Lance MACD 조건: 신호(최근 n봉 안에 나왔는지) [이름, 직전 봉과 이 봉으로 판정], 상태(지금 봉) [이름, 판정], 값 비교
+const SC_LMS = { b: ["침체권에서 상승 전환", (a, x) => x.b], s: ["과열권에서 하락 전환", (a, x) => x.s],
+  hu: ["캔들 상승 전환", (a, x) => lmDir(a, x, 1, r => r.open)], hd: ["캔들 하락 전환", (a, x) => lmDir(a, x, -1, r => r.open)],
+  gu: ["시그널선 위로 돌파", (a, x) => a.sig != null && lmDir(a, x, 1, r => r.sig)], gd: ["시그널선 아래로 이탈", (a, x) => a.sig != null && lmDir(a, x, -1, r => r.sig)],
+  zu: ["0선 위로 돌파", (a, x) => lmDir(a, x, 1, () => 0)], zd: ["0선 아래로 이탈", (a, x) => lmDir(a, x, -1, () => 0)] };
+const SC_LMT = { cu: ["상승 캔들", x => x.close > x.open], cd: ["하락 캔들", x => x.close < x.open], su: ["시그널선 위", x => x.sig != null && x.close > x.sig], sd: ["시그널선 아래", x => x.sig != null && x.close < x.sig],
+  pu: ["0선 위", x => x.close > 0], pd: ["0선 아래", x => x.close < 0] };
+const SC_LMV = [["lt", "값이 ~보다 아래"], ["gt", "값이 ~보다 위"]];
 const SC_DEF = { v: "bf", tf: "1D", top: "300", bar: "now", sort: "vol", dir: -1, stoch: { on: true, k: 8, s: 3, d: 3, line: "k", op: "lt", x: 20 },
-  rsi: { on: false, n: 14, op: "lt", x: 30 }, chg: { on: false, op: "gt", x: 3 }, vol: { on: false, x: 100 }, tech: { on: false, x: "b1" } };
-const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!SCV.includes(out.v)) out.v = "bf"; return out; })();
+  rsi: { on: false, n: 14, op: "lt", x: 30 }, chg: { on: false, op: "gt", x: 3 }, vol: { on: false, x: 100 }, tech: { on: false, x: "b1" }, lance: { on: false, w: "gu", n: 3, x: -100 } };
+const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech", "lance"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!SCV.includes(out.v)) out.v = "bf"; return out; })();
 let scData = { key: "", t: 0, m: new Map() }, scJob = null, scOpen = true, scBack = null, scNext = 0;
 const scHits = { nf: [], ns: [] }, scCap = { nf: 1600, ns: 4000 };   // 바이낸스는 1분에 쓸 수 있는 양이 정해져 있어서 그 아래로 맞춘다
 const scSleep = ms => new Promise(f => setTimeout(f, ms)), scKey = () => sc.v + "|" + sc.tf;
 // RSI·기술 등급은 봉이 넉넉해야 차트와 같은 값이 나온다. 비트겟 선물의 일봉 이상은 한 번에 90일치만 줘서, 필요할 때만 더 받는다
-const scNeed = () => Math.max(sc.stoch.k + sc.stoch.s + sc.stoch.d + 2, sc.rsi.on || sc.sort === "rsi" ? sc.rsi.n * 6 + 2 : 0, sc.tech.on ? 100 : 0);
+const scNeed = () => Math.max(sc.stoch.k + sc.stoch.s + sc.stoch.d + 2, sc.rsi.on || sc.sort === "rsi" ? sc.rsi.n * 6 + 2 : 0, sc.tech.on ? 100 : 0,
+  sc.lance.on || sc.sort === "lm" ? lm.slow * (sc.tf === "3D" || sc.tf === "1W" ? 4 : 6) : 0);
 const scHit = (op, x, v, p) => v == null ? false : op === "lt" ? v < x : op === "gt" ? v > x : p == null ? false : op === "up" ? p <= x && v > x : p >= x && v < x;
 
 async function scSlot(v, job) {   // 거래소가 막지 않는 속도로 하나씩 내보낸다 (비트겟 1초 20번까지)
@@ -3226,12 +3238,12 @@ async function scFetch(v, sym, tf, need, job) {
     await scSlot(v, job); if (job.stop) return null;
     const c = m.size; (await klines(v, sym, src, Math.min(...m.keys()))).forEach(r => m.set(+r[0], r)); if (m.size === c) full = true;
   }
-  return { cs: toCandles([...m.values()], tf).map(c => ({ time: c.time, high: c.high, low: c.low, close: c.close })), full, at: Date.now() };
+  return { cs: toCandles([...m.values()], tf).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })), full, at: Date.now() };
 }
 async function scUs(syms, tf) {   // 미국 주식은 중계 서버가 20개씩 묶어서 준다
   const j = await (await fetch(`${PROXY}/scan?bars=${syms.join()}&tf=${tf}`)).json(), out = new Map();
   if (j.error) throw new Error(j.error);
-  for (const y in j) { const b = j[y]; out.set(y, { cs: b.c.map((c, i) => ({ time: b.t[i] + TZ, high: b.h[i], low: b.l[i], close: c })), live: b.live, full: true, at: Date.now() }); }
+  for (const y in j) { const b = j[y]; out.set(y, { cs: b.c.map((c, i) => ({ time: b.t[i] + TZ, open: b.o[i], high: b.h[i], low: b.l[i], close: c })), live: b.live, full: true, at: Date.now() }); }
   return out;
 }
 function scPool() {   // 봉을 받기 전에 시세만으로 거를 수 있는 것
@@ -3243,7 +3255,7 @@ function scPool() {   // 봉을 받기 전에 시세만으로 거를 수 있는 
   return list.filter(t => (!sc.vol.on || +t.usdtVolume >= sc.vol.x * 1e4) && (!sc.chg.on || scHit(sc.chg.op, sc.chg.x, t.change24h * 100)));
 }
 function scCalc(e) {   // 한 코인의 지표 값. 설정이 그대로면 다시 계산하지 않는다
-  const { k, s, d } = sc.stoch, sig = [k, s, d, sc.rsi.n, sc.bar].join(); if (e.sig === sig) return e.val;
+  const { k, s, d } = sc.stoch, sig = [k, s, d, sc.rsi.n, sc.bar, lm.src, lm.fast, lm.slow, lm.sigSrc, lm.sigLen, lm.revt].join(); if (e.sig === sig) return e.val;
   let cs = e.cs; const left = e.live ?? (cs.length && cs[cs.length - 1].time - TZ + TF_SEC[sc.tf] > Date.now() / 1000); if (sc.bar === "closed" && left) cs = cs.slice(0, -1);
   const n = cs.length - 1, val = { cs, n }, deep = b => e.full || cs.length >= b;
   if (n >= k) {
@@ -3253,7 +3265,16 @@ function scCalc(e) {   // 한 코인의 지표 값. 설정이 그대로면 다�
   }
   if (deep(sc.rsi.n * 6)) { const x = rsiOf(cs.map(c => c.close), sc.rsi.n); val.r = x[n]; val.rp = x[n - 1]; }
   if (n >= 30 && deep(98)) val.score = () => val.sc ?? (val.sc = techScore(techCompute(cs)));
+  if (n > lm.slow + 2 && deep(lm.slow * 4)) { let o; val.lm = () => o || (o = lmCompute(cs)); }   // 차트의 Lance MACD 설정을 그대로 쓴다
   e.sig = sig; e.val = val; return val;
+}
+const scLm = v => { const a = v.lm?.(); return a?.[a.length - 1].close ?? null; };
+function scLance(v) {   // 조건에 맞으면 몇 봉 전인지(상태·값 비교는 0), 아니면 -1
+  const o = v.lm?.(), { w, n, x } = sc.lance, z = o ? o.length - 1 : -1; if (z < 1 || o[z].close == null) return -1;
+  if (SC_LMT[w]) return SC_LMT[w][1](o[z]) ? 0 : -1;
+  if (!SC_LMS[w]) return scHit(w, x, o[z].close) ? 0 : -1;
+  for (let i = 0; i < n && z - i >= 1; i++) { const a = o[z - i - 1], b = o[z - i]; if (a.close == null) break; if (SC_LMS[w][1](a, b)) return i; }
+  return -1;
 }
 function scRows() {
   if (scData.key !== scKey()) return [];
@@ -3264,9 +3285,10 @@ function scRows() {
     if (a.on && !scHit(a.op, a.x, v[a.line], v[a.line + "p"])) continue;
     if (b.on && !scHit(b.op, b.x, v.r, v.rp)) continue;
     if (c.on) { const s = v.score?.(); if (s == null || !(c.x === "b2" ? s > .5 : c.x === "b1" ? s > .1 : c.x === "n" ? Math.abs(s) <= .1 : c.x === "s1" ? s < -.1 : s < -.5)) continue; }
-    out.push({ t, v });
+    const ago = sc.lance.on ? scLance(v) : -1; if (sc.lance.on && ago < 0) continue;
+    out.push({ t, v, ago });
   }
-  const g = { vol: x => +x.t.usdtVolume, chg: x => +x.t.change24h, k: x => x.v.k ?? null, rsi: x => x.v.r ?? null }[sc.sort];
+  const g = { vol: x => +x.t.usdtVolume, chg: x => +x.t.change24h, k: x => x.v.k ?? null, rsi: x => x.v.r ?? null, lm: x => scLm(x.v) }[sc.sort];
   return out.sort((x, y) => { const p = g(x), q = g(y); return p == null ? 1 : q == null ? -1 : (p - q) * sc.dir; });
 }
 async function scRun() {
@@ -3303,14 +3325,16 @@ async function scRun() {
   clearInterval(tick); job.over = true; if (scJob === job) { data.t = Date.now(); scDraw(); }
 }
 function scText() {
-  const op = (o, x) => ({ lt: `< ${x}`, gt: `> ${x}`, up: `${x} 위로 돌파`, dn: `${x} 아래로 돌파` })[o], { stoch: a, rsi: b, chg: c, vol: d, tech: e } = sc;
-  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`, c.on && `${sc.v === "us" ? "전일 대비" : "24시간 등락"} ${op(c.op, c.x)}%`,
+  const op = (o, x) => ({ lt: `< ${x}`, gt: `> ${x}`, up: `${x} 위로 돌파`, dn: `${x} 아래로 돌파` })[o], { stoch: a, rsi: b, chg: c, vol: d, tech: e, lance: f } = sc;
+  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`,
+    f.on && `Lance MACD ${SC_LMS[f.w] ? SC_LMS[f.w][0] + (f.n > 1 ? ` (최근 ${f.n}봉)` : "") : SC_LMT[f.w] ? SC_LMT[f.w][0] : op(f.w, f.x)}`, c.on && `${sc.v === "us" ? "전일 대비" : "24시간 등락"} ${op(c.op, c.x)}%`,
     d.on && `거래대금 ${nf(d.x, 0)}만 ${sc.v === "us" ? "달러" : "USDT"} 이상`, e.on && `기술 등급 ${SC_TECH.find(x => x[0] === e.x)?.[1]}`].filter(Boolean).join(" · ") || "조건 없음 (전부 보기)";
 }
 function scBuild() {   // 조건 칸. 결과는 scDraw 가 따로 그려서 입력 중에 칸이 바뀌지 않게 한다
   const box = $("scCond"); if (!box) return;
   const save = () => { saveJson(SC_STORE, sc); scDraw(); };
-  const sel = (o, k, list, name) => { const e = el("select"); e.setAttribute("aria-label", name); list.forEach(([v, t]) => { const p = el("option", { text: t }); p.value = v; e.append(p); }); e.value = o[k]; e.onchange = () => { o[k] = e.value; save(); }; return e; };
+  const sel = (o, k, list, name) => { const e = el("select"); e.setAttribute("aria-label", name); const add = (box, l) => l.forEach(([v, t]) => { if (Array.isArray(t)) { const g = el("optgroup"); g.label = v; add(g, t); box.append(g); return; } const p = el("option", { text: t }); p.value = v; box.append(p); }); add(e, list);
+    e.value = o[k]; e.onchange = () => { o[k] = e.value; save(); }; return e; };
   const num = (o, k, name, int, min) => { const e = el("input", { cls: "num", title: name }); e.inputMode = min < 0 ? "text" : "decimal"; e.value = o[k];
     e.onchange = () => { const v = parseFloat(e.value.replace(/,/g, "")); if (isFinite(v)) o[k] = Math.min(int ? 200 : 1e9, Math.max(min, int ? Math.round(v) : v)); e.value = o[k]; save(); }; return e; };
   const cond = (k, name, ...kids) => { const c = el("input"); c.type = "checkbox"; c.checked = sc[k].on; c.setAttribute("aria-label", name + " 조건 쓰기");
@@ -3320,14 +3344,18 @@ function scBuild() {   // 조건 칸. 결과는 scDraw 가 따로 그려서 입�
     box.replaceChildren(line(`${scName(sc.v)} · ${tfName(sc.tf)}${sc.bar === "closed" ? " (마감 봉)" : ""}`, scText(), el("button", { text: "조건 바꾸기", on: () => { scOpen = true; scBuild(); } })));
     box.querySelector("button").style.cssText = "flex:none;min-height:38px;padding:0 12px;cursor:pointer"; return;
   }
-  const { stoch: a, rsi: b, chg: c, vol: d, tech: e } = sc, lab = (t, x) => { const l = el("label", { text: t }); l.append(x); return l; };
+  const { stoch: a, rsi: b, chg: c, vol: d, tech: e, lance: f } = sc, lab = (t, x) => { const l = el("label", { text: t }); l.append(x); return l; };
   const us = sc.v === "us", x0 = box.querySelector(".tabs")?.scrollLeft || 0;
   const tabs = el("div", { cls: "tabs sm" }, ...SCV.map(k => el("button", { cls: sc.v === k ? "on" : "", text: scName(k), on: () => { sc.v = k; save(); scBuild(); } })));
+  const names = o => Object.entries(o).map(([k, x]) => [k, x[0]]), lw = sel(f, "w", [["신호", names(SC_LMS)], ["지금 상태", names(SC_LMT)], ["값", SC_LMV]], "Lance MACD 조건");
+  const ln = el("div", { cls: "set" }, "최근", num(f, "n", "최근 몇 봉", true, 1), "봉 안"), lx = el("div", { cls: "set" }, num(f, "x", "Lance MACD 기준값", false, -1000));
+  const lsw = () => { ln.hidden = !SC_LMS[f.w]; lx.hidden = f.w !== "lt" && f.w !== "gt"; }, was = lw.onchange; lw.onchange = () => { if (lw.value === "gt" || lw.value === "lt") lx.firstChild.value = f.x = Math.abs(f.x) * (lw.value === "gt" ? 1 : -1); was(); lsw(); }; lsw();
   box.replaceChildren(tabs,
     el("div", { cls: "scSel" }, lab("봉", sel(sc, "tf", TFS.map(([k]) => [k, tfName(k)]), "봉")), lab("기준", sel(sc, "bar", [["now", "지금 봉"], ["closed", "마감 봉"]], "기준")),
       lab("찾을 범위", sel(sc, "top", [["100", "상위 100"], ["300", "상위 300"], ["all", us ? "상위 1000" : "전체"], ["fav", "관심목록"]], "찾을 범위"))),
     cond("stoch", "스토캐스틱", [num(a, "k", "%K 기간", true, 1), num(a, "s", "%K 평활", true, 1), num(a, "d", "%D 기간", true, 1)], [sel(a, "line", [["k", "%K"], ["d", "%D"]], "선"), sel(a, "op", SC_OPS, "비교"), num(a, "x", "스토캐스틱 기준값", false, 0)]),
     cond("rsi", "RSI", [num(b, "n", "RSI 기간", true, 2)], [sel(b, "op", SC_OPS, "비교"), num(b, "x", "RSI 기준값", false, 0)]),
+    cond("lance", "Lance MACD", [lw], [ln, lx]),
     cond("chg", us ? "전일 대비 %" : "24시간 등락 %", [sel(c, "op", SC_OPS.slice(0, 2), "비교"), num(c, "x", "등락률", false, -100)]),
     cond("vol", us ? "하루 거래대금" : "24시간 거래대금", [num(d, "x", "거래대금", false, 0), us ? "만 달러 이상" : "만 USDT 이상"]),
     cond("tech", "기술 등급", [sel(e, "x", SC_TECH, "기술 등급")]),
@@ -3344,18 +3372,21 @@ function scDraw() {
     const cnt = scPool().filter(t => scData.m.has(t.symbol)).length;
     kids.push(line(`${rows.length}개 찾음`, `${cnt}개 가운데 · ${new Date(scData.t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })} 기준${scJob?.fail ? ` · ${scJob.fail}개는 못 받음` : ""}`, ...(scOpen ? [] : [el("button", { text: "다시 찾기", on: scRun })])));
   }
+  if (has && !j && !scJob?.err && [...scData.m.values()].some(e => !e.full && e.cs.length < scNeed())) kids.push(el("p", { cls: "note", text: "이 조건은 봉이 더 필요합니다. 찾기를 다시 눌러 주세요." }));
   if (scJob?.err) kids.push(el("p", { cls: "note", text: scJob.err }));
   if (has) {
     const y = box.querySelector(".tabs")?.scrollLeft || 0;
-    const tabs = el("div", { cls: "tabs sm" }, ...[["vol", "거래대금"], ["chg", "등락률"], ["k", "%K"], ["rsi", "RSI"]].map(([k, t]) => el("button", { cls: sc.sort === k ? "on" : "", text: t + (sc.sort === k ? (sc.dir < 0 ? " ↓" : " ↑") : ""), title: t + " 순서",
+    const tabs = el("div", { cls: "tabs sm" }, ...[["vol", "거래대금"], ["chg", "등락률"], ["k", "%K"], ["rsi", "RSI"], ["lm", "Lance"]].map(([k, t]) => el("button", { cls: sc.sort === k ? "on" : "", text: t + (sc.sort === k ? (sc.dir < 0 ? " ↓" : " ↑") : ""), title: t + " 순서",
       on: () => { if (sc.sort === k) sc.dir = -sc.dir; else { sc.sort = k; sc.dir = k === "vol" || k === "chg" ? -1 : 1; } saveJson(SC_STORE, sc); scDraw(); } })));
     if (rows.length) kids.push(tabs);
     const f1 = x => x == null ? "-" : x.toFixed(1);
-    rows.slice(0, 200).forEach(({ t, v }) => {
+    rows.slice(0, 200).forEach(({ t, v, ago }) => {
       const f = rowItem(t, sc.v), on = favs.some(x => favKey(x) === favKey(f)), p = t.change24h * 100, s = v.score?.();
       const r = symRow(f, el("div", { cls: "end" }, el("div", { cls: "a", text: nf(+t.lastPr, tickQuote(t).dec) }), el("div", { cls: "b " + (p >= 0 ? "up" : "down"), text: pctTxt(p) })),
         () => { closeSheet(); if (favKey(f) !== curKey() || state.tf !== sc.tf || rp) { state.tf = sc.tf; pickItem(f); } goChart(); });
-      r.querySelector(".mid .b").textContent = [`%K ${f1(v.k)} %D ${f1(v.d)}`, v.r != null && `RSI ${f1(v.r)}`, s != null && techWord(s)].filter(Boolean).join(" · ");
+      r.querySelector(".mid .b").textContent = [   // 켜 둔 조건의 값을 앞에 쓴다
+        [sc.lance.on, scLm(v) != null && `Lance ${f1(scLm(v))}${SC_LMS[sc.lance.w] && ago > 0 ? ` (${ago}봉 전)` : ""}`], [sc.stoch.on, `%K ${f1(v.k)} %D ${f1(v.d)}`], [sc.rsi.on, v.r != null && `RSI ${f1(v.r)}`],
+        [sc.tech.on, s != null && techWord(s)]].filter(x => x[1]).sort((x, y) => y[0] - x[0]).map(x => x[1]).join(" · ");
       r.append(el("button", { cls: "act" + (on ? " on" : ""), icon: on ? "check" : "plus", title: on ? "관심목록에서 빼기" : "관심목록에 넣기", on: () => { toggleFavOf(f); scDraw(); } }));
       kids.push(r);
     });
