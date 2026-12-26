@@ -306,6 +306,7 @@
   <div id="rsiPane" class="pane"><div class="legend" id="legRsi"></div></div>
   <div id="rsPane" class="pane"><div class="legend" id="legRs"></div><button id="rsCfgBtn" class="paneCfg" title="RSI+Stoch 설정">⚙</button></div>
   <div id="macdPane" class="pane"><div class="legend" id="legMacd"></div></div>
+  <div id="lmPane" class="pane"><div class="legend" id="legLm"></div><button id="lmCfgBtn" class="paneCfg" title="Lance MACD 설정">⚙</button></div>
 </div>
 <div id="rpBar" hidden><div class="r1"><button id="rpPrev" title="한 봉 뒤로" data-ic="prev"></button><button id="rpPlay" title="재생·멈춤" data-ic="play"></button><button id="rpNext" title="한 봉 앞으로" data-ic="next"></button><span class="t" id="rpWhen"></span><button id="rpSpd" title="재생 속도">1배</button><button id="rpEnd" title="리플레이 끝내기" data-ic="x"></button></div><input type="range" id="rpPos" aria-label="리플레이 위치"></div>
 <nav id="appBar" class="appOnly">
@@ -645,6 +646,155 @@ function toggleCfg(kind, build) {
   if (!box.hidden && cfgOpen === kind) { box.hidden = true; cfgOpen = ""; return; }
   build(); box.hidden = false; cfgOpen = kind; box.scrollTop = 0;
 }
+
+// ---------- Lance MACD (트레이딩뷰 "Lance MACD" 파인 지표와 같은 계산) ----------
+// (빠른 EMA - 느린 EMA) ÷ 고저폭 EMA × 100 을 하이킨아시 캔들로 그린다. 가격 크기에 상관없이 ±100, ±150, ±200 선으로 과열을 본다.
+const LM_STORE = "bg-lance", LM_SRC = ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4"];
+const LM_DEF = { src: "close", fast: 12, slow: 26, sigOn: true, sigSrc: "close", sigLen: 9,
+                 mode: "캔들+막대", revt: 100, bar: "없음", hollow: true, alert: false,
+                 up: "#12d0f1", dn: "#e6499f", hUp: "#8ac3f5", hDn: "#ffa7b6" };
+let lm = { ...LM_DEF };
+try { Object.assign(lm, JSON.parse(localStorage.getItem(LM_STORE) || "{}")); } catch {}
+const lmC = LightweightCharts.createChart(document.getElementById("lmPane"), baseOpts);
+lmC.priceScale("right").applyOptions({ scaleMargins: { top: 0.1, bottom: 0.06 } });
+const rgba = (hex, a) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(",")},${a})`;
+const lmLv = () => lm.mode === "막대만" ? [50, 75, 100] : [100, 150, 200];
+// 첫 번째 기준선(±100, 막대만이면 ±50)까지는 늘 보이게 한다
+const lmScale = orig => {
+  const r = orig(), a = lmLv()[0]; if (!r?.priceRange) return r;
+  return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, -a), maxValue: Math.max(r.priceRange.maxValue, a) } };
+};
+const lmPf = { type: "price", precision: 2, minMove: 0.01 };
+// 띠 배경 [어느 기준선부터, 어디까지, 위(+)·아래(-), 진하기]
+const lmBands = [[0, 1, 1, .08], [1, 2, 1, .12], [0, 1, -1, .12], [1, 2, -1, .08]].map(([a, b, sg, op]) => ({ a, b, sg, op,
+  s: lmC.addBaselineSeries({ lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null, topLineColor: clear, bottomLineColor: clear }) }));
+const lmHistS = lmC.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false, priceFormat: lmPf, autoscaleInfoProvider: lmScale });
+const lmSigS = lmC.addLineSeries({ color: css("--text"), lineWidth: 2, priceLineVisible: false, priceFormat: lmPf });
+const lmS = lmC.addCandlestickSeries({ priceLineVisible: false, priceFormat: lmPf, autoscaleInfoProvider: lmScale });
+let lmCache = [], lmLines = [], lmAlertKey = "";
+
+function lmSrc(b, s) {
+  const { open: o, high: h, low: l, close: c } = b;
+  return { open: o, high: h, low: l, close: c, hl2: (h + l) / 2, hlc3: (h + l + c) / 3, ohlc4: (o + h + l + c) / 4, hlcc4: (h + l + c + c) / 4 }[s];
+}
+function lmCompute(cs) {
+  const v = cs.map(c => lmSrc(c, lm.src)), f = emaOf(v, lm.fast), s = emaOf(v, lm.slow), g = emaOf(cs.map(c => c.high - c.low), lm.slow);
+  const x = v.map((_, i) => f[i] == null || s[i] == null || !g[i] ? null : (f[i] - s[i]) / g[i] * 100);
+  // 하이킨아시. 원본은 시가에 "직전 봉의 (그 전 시가 + 직전 종가) ÷ 2"를 쓴다. 보통 하이킨아시와 조금 다르지만 원본 그대로 따른다
+  const ha = []; let p1 = null, p2 = null, sum1 = null;
+  x.forEach((c, i) => {
+    const a = x[i - 1];
+    if (c == null || a == null) { ha.push(null); p1 = p2 = sum1 = null; return; }
+    const hc = (a + Math.max(c, a) + Math.min(c, a) + c) / 4, sum = p1 && (p1.open + hc) / 2;
+    const open = p2 && sum1 != null ? sum1 : (a + c) / 2, po = p1 ? p1.open : hc;
+    const h = { open, close: hc, high: Math.max(c, a, po, hc), low: Math.min(c, a, po, hc) };
+    ha.push(h); p2 = p1; p1 = h; sum1 = sum;
+  });
+  const sig = emaOf(ha.map(h => h && lmSrc(h, lm.sigSrc)), lm.sigLen);
+  const out = cs.map((c, i) => ({ time: c.time, ...(ha[i] || {}), sig: sig[i], hist: ha[i] && sig[i] != null ? ha[i].close - sig[i] : null }));
+  // 신호: 봉이 뒤집히거나 0선·시그널선을 지날 때
+  const dir = (a, b, k, z) => { const p = a.close - z(a), q = b.close - z(b); return k > 0 ? p <= 0 && q > 0 : p >= 0 && q < 0; };
+  out.forEach((b, i) => {
+    const a = out[i - 1]; if (!a || a.close == null || b.close == null) return;
+    const up = dir(a, b, 1, r => r.open), dn = dir(a, b, -1, r => r.open);
+    b.s = dn && b.high > lm.revt; b.b = up && b.low < -lm.revt;
+    b.ev = dir(a, b, 1, () => 0) ? ["0선 위로 (상승 추세)", 1] : dir(a, b, -1, () => 0) ? ["0선 아래로 (하락 추세)", 0]
+      : up && !b.b ? ["하이킨아시 상승 전환", 1] : dn && !b.s ? ["하이킨아시 하락 전환", 0]
+      : a.sig == null ? null : dir(a, b, 1, r => r.sig) ? ["시그널선 위로 돌파", 1] : dir(a, b, -1, r => r.sig) ? ["시그널선 아래로 이탈", 0] : null;
+  });
+  return out;
+}
+
+function lmStyle() {
+  const L = lmLv(), hist = lm.mode === "막대만";
+  lmBands.forEach(b => {
+    const c = rgba(b.sg > 0 ? lm.dn : lm.up, b.op);
+    b.s.applyOptions({ baseValue: { type: "price", price: b.sg * L[b.a] }, topFillColor1: c, topFillColor2: c, bottomFillColor1: c, bottomFillColor2: c });
+  });
+  lmLines.forEach(l => lmBands[0].s.removePriceLine(l));
+  const tx = css("--text"), line = (price, color, lineStyle) => lmBands[0].s.createPriceLine({ price, color, lineWidth: 1, lineStyle, axisLabelVisible: false });
+  lmLines = [line(0, tx, LightweightCharts.LineStyle.Solid), ...L.flatMap((v, i) => [v, -v].map(p => line(p, rgba(tx, [.18, .22, .25][i]), LightweightCharts.LineStyle.Dashed)))];
+  lmHistS.applyOptions({ visible: lm.mode !== "캔들만" }); lmSigS.applyOptions({ visible: !hist && lm.sigOn, color: tx });
+  lmS.applyOptions({ visible: !hist });
+}
+const lmCandle = x => {
+  if (x.close == null) return { time: x.time };
+  const c = x.close > x.open ? lm.up : lm.dn;
+  return { time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, color: lm.hollow ? rgba(c, 0) : c, borderColor: c, wickColor: c };
+};
+const lmHist = (x, p) => x.hist == null ? { time: x.time }
+  : { time: x.time, value: x.hist, color: rgba(x.hist > 0 ? lm.hUp : lm.hDn, p?.hist != null && x.hist > p.hist ? .8 : .7) };
+
+// 가격 캔들 색칠 (파인의 barcolor). 캔들·속 빈 캔들에만 칠한다
+function lmBarColor(x) {
+  if (!x || x.close == null) return null;
+  const dim = rgba(css("--text"), .75);
+  switch (lm.bar) {
+    case "0선": return x.close > 0 ? lm.up : lm.dn;
+    case "캔들 색": return x.close > x.open ? lm.up : lm.dn;
+    case "시그널선": return x.sig > x.close ? lm.dn : lm.up;
+    case "과열·침체": return x.close > lm.revt ? lm.dn : x.close < -lm.revt ? lm.up : dim;
+    case "반전": return x.b ? lm.dn : x.s ? lm.up : dim;
+  }
+  return null;
+}
+function lmPaint(c, x) {
+  const t = appReady ? appOpt.type : "candle", col = lm.bar === "없음" || (t !== "candle" && t !== "hollow") ? null : lmBarColor(x);
+  return col ? { ...c, color: t === "hollow" && c.close >= c.open ? clear : col, borderColor: col, wickColor: col } : c;
+}
+let lmPainted = false;
+function lmDraw(all) {
+  const cs = state.candles, n = cs.length; if (!n) return;
+  const full = all || n !== lmCache.length;
+  lmCache = lmCompute(cs);
+  if (full) {
+    lmStyle();
+    lmBands.forEach(b => b.s.setData(cs.map(c => ({ time: c.time, value: b.sg * lmLv()[b.b] }))));
+    lmHistS.setData(lmCache.map((x, i) => lmHist(x, lmCache[i - 1])));
+    lmSigS.setData(lmCache.map(x => pt(x.time, x.sig))); lmS.setData(lmCache.map(lmCandle));
+  } else {
+    const x = lmCache[n - 1];
+    lmHistS.update(lmHist(x, lmCache[n - 2])); lmSigS.update(pt(x.time, x.sig)); lmS.update(lmCandle(x));
+  }
+  const paint = lm.bar !== "없음";
+  if (full ? paint || lmPainted : paint) full ? candleS.setData(cs.map((c, i) => lmPaint(c, lmCache[i]))) : candleS.update(lmPaint(cs[n - 1], lmCache[n - 1]));
+  if (full) lmPainted = paint;
+  lmAlert();
+}
+// 봉이 마감될 때 한 번만 알린다. 화면을 처음 열었을 때와 리플레이 중에는 울리지 않는다
+function lmAlert() {
+  const n = lmCache.length, x = lmCache[n - 2], live = appReady && state.ready && !rp; if (!x) return;
+  const base = `${state.symbol}|${state.tf}|${state.gen}|`, key = base + x.time, was = lmAlertKey;
+  lmAlertKey = live ? key : "";
+  if (!live || !lm.alert || !x.ev || key === was || !was.startsWith(base)) return;
+  const [text, up] = x.ev, title = `${label()} · ${state.tf} Lance MACD`;
+  beep(1); toast(`<b>${esc(title)}</b><br>${esc(text)}<br><small>${new Date().toLocaleString("ko-KR")}</small>`, up ? "" : "sell");
+  sysNotify(title, text, "lance" + state.symbol + state.tf);
+}
+function lmReset() { [...lmBands.map(b => b.s), lmHistS, lmSigS, lmS].forEach(s => s.setData([])); lmCache = []; lmAlertKey = ""; }
+function lmLegend(t) {
+  const x = at(lmCache, t) || lmCache[lmCache.length - 1] || {}, v = n => n == null ? "-" : n.toFixed(1);
+  const p = [`Lance MACD ${lm.fast} ${lm.slow} ${lm.sigLen} &nbsp;`];
+  if (lm.mode !== "막대만") p.push(`<span style="color:${x.close > x.open ? lm.up : lm.dn}">${v(x.close)}</span>`);
+  if (lm.mode !== "막대만" && lm.sigOn) p.push(`<span style="color:var(--text)">${v(x.sig)}</span>`);
+  if (lm.mode !== "캔들만") p.push(`<span style="color:${x.hist > 0 ? lm.hUp : lm.hDn}">${v(x.hist)}</span>`);
+  document.getElementById("legLm").innerHTML = p.join(" ");
+}
+const LM_FIELDS = [
+  ["h", "계산"], ["src", "기준 가격", LM_SRC], ["fast", "빠른 길이", "int"], ["slow", "느린 길이", "int"],
+  ["sigOn", "시그널선 표시", "bool"], ["sigSrc", "시그널 기준", LM_SRC], ["sigLen", "시그널 길이", "int"],
+  ["h", "표시"], ["mode", "표시 방식", ["캔들+막대", "캔들만", "막대만"]], ["hollow", "속 빈 캔들", "bool"],
+  ["revt", "과열 기준", [100, 150]], ["bar", "가격 캔들 색칠", ["없음", "0선", "캔들 색", "시그널선", "과열·침체", "반전"]],
+  ["up", "상승 캔들 색", "color"], ["dn", "하락 캔들 색", "color"], ["hUp", "막대 색 (0 위)", "color"], ["hDn", "막대 색 (0 아래)", "color"],
+  ["h", "알림"], ["alert", "봉 마감 때 신호 알림", "bool"],
+];
+function lmSave() {
+  lm.revt = +lm.revt;   // 선택 상자는 글자로 준다
+  try { localStorage.setItem(LM_STORE, JSON.stringify(lm)); } catch {}
+  lmDraw(true); lmLegend();
+}
+document.getElementById("lmCfgBtn").onclick = () =>
+  toggleCfg("lm", () => buildCfg("Lance MACD 설정", LM_FIELDS, () => lm, LM_DEF, v => { lm = v; }, lmSave));
 
 // ---------- ICT 갭·불균형 (트레이딩뷰 "ICT - Imbalances [VHX]" 파인 지표를 봉마다 그대로 따라 계산) ----------
 // VI(몸통 갭), GAP(꼬리까지 빈 구간), FVG, Implied FVG, Inverse FVG, Liquidity Void 박스를 가격 차트 뒤에 그린다.
@@ -1233,12 +1383,12 @@ document.getElementById("ictCfgBtn").onclick = () =>
 // ---------- 자동 맞춤 ----------
 // 가격축을 손으로 끌어 늘리거나 줄이면 자동 맞춤이 꺼진다. 종목·봉을 바꾸거나 ⤢ 자동을 누르면 다시 켠다.
 function autoFit(time) {
-  [main, sub, rsiC, rsC, macdC].forEach(c => c.priceScale("right").applyOptions({ autoScale: true }));
+  [main, sub, rsiC, rsC, macdC, lmC].forEach(c => c.priceScale("right").applyOptions({ autoScale: true }));
   main.priceScale("vol").applyOptions({ autoScale: true });
   // 창끼리 시간축을 서로 맞추므로, 하나만 바꾸면 다른 창이 예전 위치로 되돌린다. 모두 함께 되돌린다
   // scrollToRealTime 은 움직이는 도중 창 맞추기에 끊기므로 애니메이션 없이 모든 창을 함께 옮긴다
   if (!time) return;
-  [main, sub, rsiC, rsC, macdC].forEach(c => { c.timeScale().resetTimeScale(); c.timeScale().scrollToPosition(6, false); });
+  [main, sub, rsiC, rsC, macdC, lmC].forEach(c => { c.timeScale().resetTimeScale(); c.timeScale().scrollToPosition(6, false); });
 }
 document.getElementById("fitBtn").onclick = () => autoFit(true);
 
@@ -1249,6 +1399,7 @@ const PANES = [
   { chart: rsiC, series: rsiS, val: t => at(rsiCache, t)?.v },
   { chart: rsC, series: rsRsiS, val: t => at(rsCache, t)?.rsi },
   { chart: macdC, series: macdS, val: t => at(macdCache, t)?.macd },
+  { chart: lmC, series: lmS, val: t => at(lmCache, t)?.close },
 ];
 let syncing = false;
 PANES.forEach(p => {
@@ -1384,7 +1535,7 @@ function drawAll() {
   kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
   dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
   candleS.setMarkers(crossMarkers());
-  drawIndicators(true); rsDraw(true); ictUpdate(); tlAutoUpdate(true);
+  drawIndicators(true); rsDraw(true); lmDraw(true); ictUpdate(); tlAutoUpdate(true);
   header(); legend(); appDraw(true);
 }
 
@@ -1398,7 +1549,7 @@ function drawLast() {
   stochCache[stochCache.length - 1] = s;
   kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
   dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
-  drawIndicators(false); rsDraw(false); ictUpdate(); tlAutoUpdate(false);
+  drawIndicators(false); rsDraw(false); lmDraw(false); ictUpdate(); tlAutoUpdate(false);
   header(); legend(); appDraw(false);
 }
 
@@ -1450,7 +1601,7 @@ function legend(t) {
   document.getElementById("legMacd").innerHTML =
     `MACD ${num("mf", 12)} ${num("ms", 26)} ${num("mg", 9)} &nbsp; <span class="${(m.hist ?? 0) >= 0 ? "up" : "down"}">${f2(m.hist)}</span>
      <span style="color:var(--k)">${f2(m.macd)}</span> <span style="color:var(--d)">${f2(m.signal)}</span>`;
-  rsLegend(c.time); appTopDraw();
+  rsLegend(c.time); lmLegend(c.time); appTopDraw();
 }
 
 // ---------- 데이터 ----------
@@ -1635,7 +1786,7 @@ async function start() {
   document.getElementById("srcName").textContent = state.market === "stock"
     ? `${state.stock.code} · ${state.stock.market}` : venueName(state.venue);
   [candleS, volS, kS, dS, rsiS, histS, macdS, sigS].forEach(s => s.setData([]));
-  rsiCache = []; macdCache = []; rsReset(); ictUpdate(); tlReset();
+  rsiCache = []; macdCache = []; rsReset(); lmReset(); ictUpdate(); tlReset();
   autoFit(true);   // 새 종목·봉은 가격대가 달라서 축을 다시 자동으로
   setStatus("불러오는 중", false);
   document.querySelectorAll("#tfs button").forEach(b => b.classList.toggle("on", b.dataset.tf === state.tf));
@@ -2277,8 +2428,8 @@ renderFavs(); pullFavs(); pullLines(); refreshFavQuotes();
 // 창 사이 경계선을 끌면 위아래 창 높이가 바뀐다. 켜고 끈 창과 높이는 이 기기에 저장된다.
 const LAY_STORE = "bg-layout";
 const LAY = [["main", "가격", main, 3], ["sub", "Stoch (위 설정 값)", sub, 1], ["rsiPane", "RSI", rsiC, 1],
-             ["rsPane", "RSI+Stoch", rsC, 1.4], ["macdPane", "MACD", macdC, 1.2]];
-let lay = { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true }, size: {} };
+             ["rsPane", "RSI+Stoch", rsC, 1.4], ["macdPane", "MACD", macdC, 1.2], ["lmPane", "Lance MACD", lmC, 1.5]];
+let lay = { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true, lmPane: true }, size: {} };
 try {
   const sv = JSON.parse(localStorage.getItem(LAY_STORE) || "null");
   if (sv) lay = { show: { ...lay.show, ...sv.show }, size: sv.size || {} };
@@ -2474,9 +2625,9 @@ function applyTheme() {
   root.classList.toggle("app", appMq.matches);
   root.classList.toggle("black", appOpt.black);
   const bg = css("--bg"), g = appOpt.grid ? css("--line") : "rgba(0,0,0,0)";
-  [main, sub, rsiC, rsC, macdC].forEach(c => c.applyOptions({ layout: { background: { color: bg } },
+  [main, sub, rsiC, rsC, macdC, lmC].forEach(c => c.applyOptions({ layout: { background: { color: bg } },
     grid: { vertLines: { color: g }, horzLines: { color: g } }, rightPriceScale: { borderColor: css("--line") }, timeScale: { borderColor: css("--line") } }));
-  [sub, rsiC, rsC, macdC].forEach(c => c.applyOptions({ layout: { attributionLogo: false } }));   // 라이브러리 표시는 가격 창에 하나만
+  [sub, rsiC, rsC, macdC, lmC].forEach(c => c.applyOptions({ layout: { attributionLogo: false } }));   // 라이브러리 표시는 가격 창에 하나만
   document.querySelector('meta[name="theme-color"]').content = bg;
   volS.applyOptions({ visible: appOpt.vol });
   main.priceScale("right").applyOptions({ mode: cmp ? 2 : appOpt.log ? 1 : 0 });
@@ -2668,6 +2819,7 @@ function openInd() {
     el("h3", { text: "아래 창" }),
     line("RSI + Stochastic", "", set($("rsCfgBtn").onclick), pane("rsPane")),
     line("MACD", "빠른 · 느린 · 시그널", ...nums("mf", "ms", "mg"), pane("macdPane")),
+    line("Lance MACD", "하이킨아시 캔들로 보는 MACD", set($("lmCfgBtn").onclick), pane("lmPane")),
     line("Stochastic", "%K · 평활 · %D", ...nums("pk", "ps", "pd"), pane("sub")),
     line("RSI", "기간", ...nums("ri"), pane("rsiPane"))), { back: openHub });
 }
@@ -2691,6 +2843,7 @@ function typeApply() {
   candleS.applyOptions({ upColor: t === "candle" ? up : clear, downColor: own ? dn : clear, wickUpColor: own ? up : clear, wickDownColor: own ? dn : clear,
     borderVisible: t === "hollow", borderUpColor: up, borderDownColor: dn, lastValueVisible: own, priceLineVisible: own });
   if (pxLine) { candleS.removePriceLine(pxLine); pxLine = null; }
+  if (lm.bar !== "없음") lmDraw(true);   // 봉마다 칠한 색은 차트 타입을 바꾸면 다시 칠한다
 }
 function heikin(cs, prev) {
   const out = []; let p = prev;
@@ -2747,11 +2900,12 @@ function openChartSet() {
 // ---------- 템플릿 (지표 구성 저장·불러오기) ----------
 let tpls = loadJson(TPL_STORE, []);
 const PIDS = ["pk", "ps", "pd", "ri", "mf", "ms", "mg"];
-const TPL_BASE = { name: "기본", lay: { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true }, size: {} }, rs: RS_DEF, ict: ICT_DEF,
+const TPL_BASE = { name: "기본", lay: { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true, lmPane: true }, size: {} }, rs: RS_DEF, ict: ICT_DEF, lm: LM_DEF,
   p: ["9", "3", "3", "14", "12", "26", "9"], opt: { type: "candle", vol: true, mark: true, log: false }, auto: true };
 function tplApply(t) {
   lay = { show: { ...TPL_BASE.lay.show, ...t.lay?.show }, size: { ...t.lay?.size } }; laySave(); applyLayout();
   rs = { ...RS_DEF, ...t.rs }; saveJson(RS_STORE, rs); ict = { ...ICT_DEF, ...t.ict }; saveJson(ICT_STORE, ict);
+  lm = { ...LM_DEF, ...t.lm }; saveJson(LM_STORE, lm);
   PIDS.forEach((id, i) => { if (t.p?.[i]) $(id).value = t.p[i]; });
   Object.assign(appOpt, t.opt); appSave(); if (tl.auto !== t.auto) { tl.auto = !!t.auto; tlSave(); }
   applyTheme(); typeApply(); saveSettings(); drawAll();
@@ -2761,7 +2915,7 @@ function openTpl() {
     const inp = el("input"); inp.placeholder = "이름 (예: 단타용)"; inp.maxLength = 20;
     const save = () => {
       const name = inp.value.trim(); if (!name) { inp.focus(); return; }
-      const { type, vol, mark, log } = appOpt, t = { name, lay, rs, ict, p: PIDS.map(id => $(id).value), opt: { type, vol, mark, log }, auto: tl.auto };
+      const { type, vol, mark, log } = appOpt, t = { name, lay, rs, ict, lm, p: PIDS.map(id => $(id).value), opt: { type, vol, mark, log }, auto: tl.auto };
       tpls = [...tpls.filter(x => x.name !== name), JSON.parse(JSON.stringify(t))]; saveJson(TPL_STORE, tpls); openTpl();
     };
     b.append(el("p", { cls: "note", text: "지금 켜 둔 지표, 설정값, 창 크기, 차트 타입을 이름 붙여 저장합니다. 이 기기에만 저장됩니다." }),
@@ -2833,7 +2987,7 @@ function rpStart() {
 function rpGo(i) {
   if (!rp) return;
   rp.i = Math.max(50, Math.min(rp.full.length, i)); state.candles = rp.full.slice(0, rp.i);
-  drawAll(); [main, sub, rsiC, rsC, macdC].forEach(c => c.timeScale().scrollToPosition(6, false));
+  drawAll(); [main, sub, rsiC, rsC, macdC, lmC].forEach(c => c.timeScale().scrollToPosition(6, false));
   $("rpPos").value = rp.i;
   const d = new Date((state.candles[rp.i - 1].time - TZ) * 1000), day = ["1D", "3D", "1W"].includes(state.tf);
   $("rpWhen").textContent = d.toLocaleString("ko-KR", day ? { year: "numeric", month: "numeric", day: "numeric" } : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -3004,6 +3158,7 @@ function appIndDraw() {
 }
 $("atFold").onclick = () => { appOpt.fold = !appOpt.fold; appSave(); appIndDraw(); };
 $("legRs").onclick = () => isApp() && $("rsCfgBtn").onclick();
+$("legLm").onclick = () => isApp() && $("lmCfgBtn").onclick();
 ["legSub", "legRsi", "legMacd"].forEach(id => { $(id).onclick = () => isApp() && openInd(); });
 
 const TF_SEC = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1H": 3600, "3H": 10800, "4H": 14400, "1D": 86400, "3D": 259200, "1W": 604800 };
