@@ -1867,7 +1867,7 @@ const STOCK_PROXY_REMOTE = "https://bitget-chart.vercel.app/api";   // Vercel �
 const PROXY = location.hostname.endsWith("github.io") ? STOCK_PROXY_REMOTE : "/api";
 // 화면 봉 → 야후 봉 단위, 받을 기간, 묶을 개수(3·4시간·3일은 야후에 없어서 1시간·일봉을 묶는다)
 const YTF = { "1m": ["1m", "5d"], "5m": ["5m", "60d"], "15m": ["15m", "60d"], "30m": ["30m", "60d"],
-              "1H": ["60m", "730d"], "3H": ["60m", "730d", 3], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1wk", "max"] };
+              "1H": ["60m", "730d"], "3H": ["60m", "730d", 3], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1d", "10y", "w"] };   // 야후에 주봉을 전체 기간으로 달라고 하면 1~3개월봉을 줘서, 일봉을 한 주씩 묶는다
 const YSHORT = { "1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "60m": "5d", "1d": "5d", "1wk": "1mo" };
 
 const esc = t => String(t).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -1888,11 +1888,11 @@ async function yahoo(interval, range, sym = state.symbol) {
   return { meta: res.meta, bars: out };
 }
 
-// n개씩 묶기. sameDay면 거래일이 바뀔 때 새로 시작 (4시간봉)
+// n개씩 묶기 ("w"면 월요일부터 한 주씩). sameDay면 거래일이 바뀔 때 새로 시작 (4시간봉)
 function group(cs, n, sameDay) {
   const out = []; let cur = null, cnt = 0;
   for (const c of cs) {
-    if (!cur || cnt === n || (sameDay && c._day !== cur._day)) { cur = { ...c }; out.push(cur); cnt = 1; continue; }
+    if (!cur || cnt === n || (sameDay && c._day !== cur._day) || (n === "w" && Math.floor((c._day + 3) / 7) !== Math.floor((cur._day + 3) / 7))) { cur = { ...c }; out.push(cur); cnt = 1; continue; }
     cur.high = Math.max(cur.high, c.high); cur.low = Math.min(cur.low, c.low);
     cur.close = c.close; cur.volume += c.volume; cnt++;
   }
@@ -2443,6 +2443,18 @@ const vOf = f => f.ex || venueOf[f.symbol] || (TK.bf.size && !TK.bf.has(f.symbol
 const coinItem = (symbol, v) => v === "bf" || (v === "bs" && TK.bf.size && !TK.bf.has(symbol)) ? { market: "crypto", symbol } : { market: "crypto", symbol, ex: v };
 const tkOf = f => TK[vOf(f)].get(f.symbol);
 const topCoins = (v, n) => [...TK[v].values()].sort((a, b) => b.usdtVolume - a.usdtVolume).slice(0, n).map(t => coinItem(t.symbol, v));
+// 미국 주식 시가총액 상위 1000개 (중계 서버 /scan). 코인 시세와 같은 모양으로 맞춰 둔다
+let usRows = [], usT = 0;
+const usItem = x => ({ y: x.y, name: x.name, code: x.code, market: x.market, currency: "USD" });
+async function loadUs(force) {
+  if (!PROXY || (!force && Date.now() - usT < 60000)) return;
+  try {
+    const j = await (await fetch(`${PROXY}/scan?list=1`)).json(); if (!j.items?.length) return;
+    usRows = j.items.map(x => ({ symbol: x.y, lastPr: x.px, change24h: x.pct / 100, usdtVolume: x.value, stock: usItem(x) })); usT = Date.now();
+  } catch {}
+}
+const usTop = n => [...usRows].sort((a, b) => b.usdtVolume - a.usdtVolume).slice(0, n);
+const rowItem = (t, v) => t.stock ? { market: "stock", stock: t.stock } : coinItem(t.symbol, v);
 const coinBase = q => q.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "").replace(/USDT$/, "");
 const coinRank = (sym, q) => { const b = coinBase(q); return sym === b + "USDT" ? 0 : sym.startsWith(b) ? 1 : 2; };
 function coinFind(q) {   // 이름이 같은 코인, 그 글자로 시작하는 코인, 들어 있는 코인 순서. 같은 코인은 시장 순서대로 붙여 놓는다
@@ -2462,7 +2474,7 @@ async function refreshFavQuotes() {
   if (document.hidden || !(want.length || top)) return;
   favBusy = true;
   try {
-    const need = new Set(coins.map(vOf)); if (top) need.add(top);
+    const need = new Set(coins.map(vOf)); if (top && top !== "us") need.add(top); if (top === "us") await loadUs();
     await Promise.all([...need].map(v => loadTk(v, v === "ns" && top !== "ns" ? [...new Set(coins.filter(f => f.ex === "ns").map(f => f.symbol))] : null)));
     if (!need.has("bs") && TK.bf.size && coins.some(f => !f.ex && !TK.bf.has(f.symbol))) await loadTk("bs");
     coins.forEach(f => {
@@ -2698,6 +2710,7 @@ function applyTheme() {
 
 // ---------- 관심목록 ----------
 let hmEdit = false, homeSig = "";
+const SCV = [...VS, "us"], scName = v => v === "us" ? "미국 주식" : VN[v];   // 순위와 조건 검색에서 고르는 시장
 const HM_TABS = [["all", "관심"], ["crypto", "코인"], ["stock", "주식"], ["top", "거래대금 상위"]];
 function quoteCells(q) {
   if (!q || !(q.px > 0)) return el("div", { cls: "end" }, el("div", { cls: "a", text: "-" }));
@@ -2705,7 +2718,7 @@ function quoteCells(q) {
   return el("div", { cls: "end" }, el("div", { cls: "a", text: nf(q.px, q.dec) }),
     el("div", { cls: "b " + (q.pct >= 0 ? "up" : "down"), text: `${ab >= 0 ? "+" : ""}${nf(ab, q.dec)}  ${pctTxt(q.pct)}` }));
 }
-const tickQuote = t => ({ px: +t.lastPr, pct: +t.change24h * 100, dec: cryptoDec(+t.lastPr) });
+const tickQuote = t => ({ px: +t.lastPr, pct: +t.change24h * 100, dec: t.stock ? 2 : cryptoDec(+t.lastPr) });
 function symRow(f, right, onPick) {
   const n = itemCode(f);
   return el("div", { cls: "sr" }, el("button", { cls: "go", on: onPick }, ava(favName(f)),
@@ -2718,9 +2731,9 @@ function renderHome() {
     on: () => { appOpt.tab = k; hmEdit = false; appSave(); $("hmList").scrollTop = 0; renderHome(); if (k === "top") refreshFavQuotes(); } })), el("button", { text: "조건 검색", on: () => openScan() }));
   const box = $("hmList"), tab = appOpt.tab;
   if (tab === "top") {
-    const v = appOpt.topV || "bf", top = topCoins(v, 100);
-    box.replaceChildren(el("div", { cls: "tabs sm" }, ...VS.map(k => el("button", { cls: k === v ? "on" : "", text: VN[k], on: () => { appOpt.topV = k; appSave(); box.scrollTop = 0; renderHome(); refreshFavQuotes(); } }))),
-      ...top.map(f => symRow(f, quoteCells(tickQuote(tkOf(f))), () => openItem(f))));
+    const v = appOpt.topV || "bf", top = v === "us" ? usTop(100) : topCoins(v, 100).map(tkOf);
+    box.replaceChildren(el("div", { cls: "tabs sm" }, ...SCV.map(k => el("button", { cls: k === v ? "on" : "", text: scName(k), on: () => { appOpt.topV = k; appSave(); box.scrollTop = 0; renderHome(); refreshFavQuotes(); } }))),
+      ...top.map(t => { const f = rowItem(t, v); return symRow(f, quoteCells(tickQuote(t)), () => openItem(f)); }));
     if (!top.length) box.append(el("div", { cls: "none", text: "시세를 불러오는 중입니다" }));
   } else {
     const list = favs.filter(f => tab === "all" || f.market === tab);
@@ -2793,9 +2806,9 @@ function drawSearch() {
   if ($("sheet").hidden || $("shSearch").hidden) return;
   let nc = 0;
   const body = $("shBody"), empty = !$("shInput").value.trim(), y = body.querySelector(".tabs")?.scrollLeft || 0;
-  const list = VN[shTab] && empty ? topCoins(shTab, 100)   // 검색어 없이 시장을 고르면 거래대금 순서로 보여 준다
+  const list = shTab === "USD" && empty && usRows.length ? usTop(100).map(t => rowItem(t)) : VN[shTab] && empty ? topCoins(shTab, 100)   // 검색어 없이 시장을 고르면 거래대금 순서로 보여 준다
     : shItems.filter(f => f.market === "crypto" ? (shTab === "all" || shTab === vOf(f)) && ++nc <= (shTab === "all" ? 24 : 100) : shTab === "all" || f.stock.currency === shTab);
-  const tabs = el("div", { cls: "tabs" }, ...SH_TABS.map(([k, t]) => el("button", { cls: shTab === k ? "on" : "", text: t, on: () => { shTab = k; body.scrollTop = 0; drawSearch(); } })));
+  const tabs = el("div", { cls: "tabs" }, ...SH_TABS.map(([k, t]) => el("button", { cls: shTab === k ? "on" : "", text: t, on: () => { shTab = k; body.scrollTop = 0; drawSearch(); if (k === "USD" && !usRows.length) loadUs().then(() => shTab === "USD" && drawSearch()); } })));
   tabs.style.padding = "0 0 8px";
   body.replaceChildren(tabs, ...list.map(f => {
     const on = favs.some(x => favKey(x) === favKey(f));
@@ -3181,12 +3194,12 @@ function openTech() {
 }
 
 // ---------- 조건 검색 (스크리너) ----------
-// 고른 시장의 코인마다 봉을 받아 스토캐스틱·RSI·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 코인만 보여 준다.
+// 고른 시장의 코인·미국 주식마다 봉을 받아 스토캐스틱·RSI·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 종목만 보여 준다.
 const SC_STORE = "bg-scan", SC_OPS = [["lt", "아래"], ["gt", "위"], ["up", "위로 돌파"], ["dn", "아래로 돌파"]];
 const SC_TECH = [["b2", "강한 매수"], ["b1", "매수 이상"], ["n", "중립"], ["s1", "매도 이상"], ["s2", "강한 매도"]];
 const SC_DEF = { v: "bf", tf: "1D", top: "300", bar: "now", sort: "vol", dir: -1, stoch: { on: true, k: 8, s: 3, d: 3, line: "k", op: "lt", x: 20 },
   rsi: { on: false, n: 14, op: "lt", x: 30 }, chg: { on: false, op: "gt", x: 3 }, vol: { on: false, x: 100 }, tech: { on: false, x: "b1" } };
-const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!VN[out.v]) out.v = "bf"; return out; })();
+const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!SCV.includes(out.v)) out.v = "bf"; return out; })();
 let scData = { key: "", t: 0, m: new Map() }, scJob = null, scOpen = true, scBack = null, scNext = 0;
 const scHits = { nf: [], ns: [] }, scCap = { nf: 1600, ns: 4000 };   // 바이낸스는 1분에 쓸 수 있는 양이 정해져 있어서 그 아래로 맞춘다
 const scSleep = ms => new Promise(f => setTimeout(f, ms)), scKey = () => sc.v + "|" + sc.tf;
@@ -3215,14 +3228,23 @@ async function scFetch(v, sym, tf, need, job) {
   }
   return { cs: toCandles([...m.values()], tf).map(c => ({ time: c.time, high: c.high, low: c.low, close: c.close })), full, at: Date.now() };
 }
+async function scUs(syms, tf) {   // 미국 주식은 중계 서버가 20개씩 묶어서 준다
+  const j = await (await fetch(`${PROXY}/scan?bars=${syms.join()}&tf=${tf}`)).json(), out = new Map();
+  if (j.error) throw new Error(j.error);
+  for (const y in j) { const b = j[y]; out.set(y, { cs: b.c.map((c, i) => ({ time: b.t[i] + TZ, high: b.h[i], low: b.l[i], close: c })), live: b.live, full: true, at: Date.now() }); }
+  return out;
+}
 function scPool() {   // 봉을 받기 전에 시세만으로 거를 수 있는 것
-  const list = sc.top === "fav" ? favs.filter(f => f.market === "crypto" && vOf(f) === sc.v).map(f => TK[sc.v].get(f.symbol)).filter(Boolean)
+  const us = sc.v === "us", mine = us && sc.top === "fav" ? favs.filter(f => f.market === "stock" && f.stock.currency === "USD") : [];
+  const list = us ? (sc.top !== "fav" ? usRows.slice(0, sc.top === "all" ? 1000 : +sc.top) : mine.map(f => { const t = usRows.find(x => x.symbol === f.stock.y), q = favQuotes[favKey(f)];
+      return t || (q && { symbol: f.stock.y, lastPr: q.px, change24h: q.pct / 100, usdtVolume: 0, stock: f.stock }); }).filter(Boolean))
+    : sc.top === "fav" ? favs.filter(f => f.market === "crypto" && vOf(f) === sc.v).map(f => TK[sc.v].get(f.symbol)).filter(Boolean)
     : [...TK[sc.v].values()].sort((a, b) => b.usdtVolume - a.usdtVolume).slice(0, sc.top === "all" ? 1e9 : +sc.top);
   return list.filter(t => (!sc.vol.on || +t.usdtVolume >= sc.vol.x * 1e4) && (!sc.chg.on || scHit(sc.chg.op, sc.chg.x, t.change24h * 100)));
 }
 function scCalc(e) {   // 한 코인의 지표 값. 설정이 그대로면 다시 계산하지 않는다
   const { k, s, d } = sc.stoch, sig = [k, s, d, sc.rsi.n, sc.bar].join(); if (e.sig === sig) return e.val;
-  let cs = e.cs; const left = cs.length && cs[cs.length - 1].time - TZ + TF_SEC[sc.tf] > Date.now() / 1000; if (sc.bar === "closed" && left) cs = cs.slice(0, -1);
+  let cs = e.cs; const left = e.live ?? (cs.length && cs[cs.length - 1].time - TZ + TF_SEC[sc.tf] > Date.now() / 1000); if (sc.bar === "closed" && left) cs = cs.slice(0, -1);
   const n = cs.length - 1, val = { cs, n }, deep = b => e.full || cs.length >= b;
   if (n >= k) {
     const from = Math.max(0, n - k - s - d - 2), raw = [];
@@ -3252,11 +3274,19 @@ async function scRun() {
   const v = sc.v, tf = sc.tf, need = scNeed(), job = scJob = { stop: false, done: 0, total: 0, fail: 0 };
   if (scData.key !== scKey()) scData = { key: scKey(), t: 0, m: new Map() };
   const data = scData; scOpen = false; scBuild();
-  if (Date.now() - TKt[v] > 30000) await loadTk(v);
+  const us = v === "us"; if (us) await loadUs(); else if (Date.now() - TKt[v] > 30000) await loadTk(v);
   if (job.stop) return;
-  if (!TKt[v]) { job.err = VN[v] + " 목록을 받지 못했습니다"; job.over = true; scDraw(); return; }
+  if (us ? !usT : !TKt[v]) { job.err = scName(v) + " 목록을 받지 못했습니다"; job.over = true; scDraw(); return; }
   const todo = scPool().map(t => t.symbol).filter(s => { const e = data.m.get(s); return !e || Date.now() - e.at > 60000 || !(e.full || e.cs.length >= need); });
   job.total = todo.length; let i = 0, row = 0;
+  const workUs = async () => {
+    while (!job.stop && i < todo.length) {
+      const part = todo.slice(i, i += 20);
+      try { const m = await scUs(part, tf); if (job.stop) return; m.forEach((e, k) => data.m.set(k, e)); job.fail += part.length - m.size; row = m.size ? 0 : row + 1; } catch { job.fail += part.length; row++; }
+      if (row >= 3) { job.stop = true; job.err = "주식 시세 서버가 응답하지 않아 멈췄습니다. 잠시 뒤에 다시 찾아 주세요"; }
+      job.done += part.length;
+    }
+  };
   const work = async () => {
     while (!job.stop && i < todo.length) {
       const s = todo[i++];
@@ -3269,13 +3299,13 @@ async function scRun() {
     }
   };
   const tick = setInterval(() => scJob === job && scDraw(), 500);
-  await Promise.all(Array.from({ length: 12 }, work));
+  await Promise.all(Array.from({ length: us ? 4 : 12 }, us ? workUs : work));
   clearInterval(tick); job.over = true; if (scJob === job) { data.t = Date.now(); scDraw(); }
 }
 function scText() {
   const op = (o, x) => ({ lt: `< ${x}`, gt: `> ${x}`, up: `${x} 위로 돌파`, dn: `${x} 아래로 돌파` })[o], { stoch: a, rsi: b, chg: c, vol: d, tech: e } = sc;
-  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`, c.on && `24시간 등락 ${op(c.op, c.x)}%`,
-    d.on && `거래대금 ${nf(d.x, 0)}만 USDT 이상`, e.on && `기술 등급 ${SC_TECH.find(x => x[0] === e.x)?.[1]}`].filter(Boolean).join(" · ") || "조건 없음 (전부 보기)";
+  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`, c.on && `${sc.v === "us" ? "전일 대비" : "24시간 등락"} ${op(c.op, c.x)}%`,
+    d.on && `거래대금 ${nf(d.x, 0)}만 ${sc.v === "us" ? "달러" : "USDT"} 이상`, e.on && `기술 등급 ${SC_TECH.find(x => x[0] === e.x)?.[1]}`].filter(Boolean).join(" · ") || "조건 없음 (전부 보기)";
 }
 function scBuild() {   // 조건 칸. 결과는 scDraw 가 따로 그려서 입력 중에 칸이 바뀌지 않게 한다
   const box = $("scCond"); if (!box) return;
@@ -3287,20 +3317,22 @@ function scBuild() {   // 조건 칸. 결과는 scDraw 가 따로 그려서 입�
     const w = el("div", { cls: "ln sc" + (sc[k].on ? "" : " off") }, c, el("div", { cls: "g", text: name }), ...kids.map(x => el("div", { cls: "set" }, ...x)));
     c.onchange = () => { sc[k].on = c.checked; w.classList.toggle("off", !c.checked); save(); }; return w; };
   if (!scOpen) {
-    box.replaceChildren(line(`${VN[sc.v]} · ${tfName(sc.tf)}${sc.bar === "closed" ? " (마감 봉)" : ""}`, scText(), el("button", { text: "조건 바꾸기", on: () => { scOpen = true; scBuild(); } })));
+    box.replaceChildren(line(`${scName(sc.v)} · ${tfName(sc.tf)}${sc.bar === "closed" ? " (마감 봉)" : ""}`, scText(), el("button", { text: "조건 바꾸기", on: () => { scOpen = true; scBuild(); } })));
     box.querySelector("button").style.cssText = "flex:none;min-height:38px;padding:0 12px;cursor:pointer"; return;
   }
   const { stoch: a, rsi: b, chg: c, vol: d, tech: e } = sc, lab = (t, x) => { const l = el("label", { text: t }); l.append(x); return l; };
-  const tabs = el("div", { cls: "tabs sm" }, ...VS.map(k => el("button", { cls: sc.v === k ? "on" : "", text: VN[k], on: () => { sc.v = k; save(); scBuild(); } })));
+  const us = sc.v === "us", x0 = box.querySelector(".tabs")?.scrollLeft || 0;
+  const tabs = el("div", { cls: "tabs sm" }, ...SCV.map(k => el("button", { cls: sc.v === k ? "on" : "", text: scName(k), on: () => { sc.v = k; save(); scBuild(); } })));
   box.replaceChildren(tabs,
     el("div", { cls: "scSel" }, lab("봉", sel(sc, "tf", TFS.map(([k]) => [k, tfName(k)]), "봉")), lab("기준", sel(sc, "bar", [["now", "지금 봉"], ["closed", "마감 봉"]], "기준")),
-      lab("찾을 범위", sel(sc, "top", [["100", "상위 100"], ["300", "상위 300"], ["all", "전체"], ["fav", "관심목록"]], "찾을 범위"))),
+      lab("찾을 범위", sel(sc, "top", [["100", "상위 100"], ["300", "상위 300"], ["all", us ? "상위 1000" : "전체"], ["fav", "관심목록"]], "찾을 범위"))),
     cond("stoch", "스토캐스틱", [num(a, "k", "%K 기간", true, 1), num(a, "s", "%K 평활", true, 1), num(a, "d", "%D 기간", true, 1)], [sel(a, "line", [["k", "%K"], ["d", "%D"]], "선"), sel(a, "op", SC_OPS, "비교"), num(a, "x", "스토캐스틱 기준값", false, 0)]),
     cond("rsi", "RSI", [num(b, "n", "RSI 기간", true, 2)], [sel(b, "op", SC_OPS, "비교"), num(b, "x", "RSI 기준값", false, 0)]),
-    cond("chg", "24시간 등락 %", [sel(c, "op", SC_OPS.slice(0, 2), "비교"), num(c, "x", "등락률", false, -100)]),
-    cond("vol", "24시간 거래대금", [num(d, "x", "거래대금", false, 0), "만 USDT 이상"]),
+    cond("chg", us ? "전일 대비 %" : "24시간 등락 %", [sel(c, "op", SC_OPS.slice(0, 2), "비교"), num(c, "x", "등락률", false, -100)]),
+    cond("vol", us ? "하루 거래대금" : "24시간 거래대금", [num(d, "x", "거래대금", false, 0), us ? "만 달러 이상" : "만 USDT 이상"]),
     cond("tech", "기술 등급", [sel(e, "x", SC_TECH, "기술 등급")]),
     el("div", { cls: "btnRow" }, Object.assign(el("button", { cls: "main", text: "찾기", on: scRun }), { style: "flex:1" })));
+  tabs.scrollLeft = x0;
 }
 function scDraw() {
   const box = $("scList"); if (!box) return;
@@ -3320,17 +3352,17 @@ function scDraw() {
     if (rows.length) kids.push(tabs);
     const f1 = x => x == null ? "-" : x.toFixed(1);
     rows.slice(0, 200).forEach(({ t, v }) => {
-      const f = coinItem(t.symbol, sc.v), on = favs.some(x => favKey(x) === favKey(f)), p = t.change24h * 100, s = v.score?.();
-      const r = symRow(f, el("div", { cls: "end" }, el("div", { cls: "a", text: nf(+t.lastPr, cryptoDec(+t.lastPr)) }), el("div", { cls: "b " + (p >= 0 ? "up" : "down"), text: pctTxt(p) })),
+      const f = rowItem(t, sc.v), on = favs.some(x => favKey(x) === favKey(f)), p = t.change24h * 100, s = v.score?.();
+      const r = symRow(f, el("div", { cls: "end" }, el("div", { cls: "a", text: nf(+t.lastPr, tickQuote(t).dec) }), el("div", { cls: "b " + (p >= 0 ? "up" : "down"), text: pctTxt(p) })),
         () => { closeSheet(); if (favKey(f) !== curKey() || state.tf !== sc.tf || rp) { state.tf = sc.tf; pickItem(f); } goChart(); });
       r.querySelector(".mid .b").textContent = [`%K ${f1(v.k)} %D ${f1(v.d)}`, v.r != null && `RSI ${f1(v.r)}`, s != null && techWord(s)].filter(Boolean).join(" · ");
       r.append(el("button", { cls: "act" + (on ? " on" : ""), icon: on ? "check" : "plus", title: on ? "관심목록에서 빼기" : "관심목록에 넣기", on: () => { toggleFavOf(f); scDraw(); } }));
       kids.push(r);
     });
-    if (!rows.length && !j) kids.push(el("div", { cls: "none", text: "조건에 맞는 코인이 없습니다" }));
+    if (!rows.length && !j) kids.push(el("div", { cls: "none", text: "조건에 맞는 종목이 없습니다" }));
     if (rows.length > 200) kids.push(el("p", { cls: "note", text: "200개까지만 보여 줍니다. 조건을 더 좁혀 보세요" }));
     box.replaceChildren(...kids); if (rows.length) tabs.scrollLeft = y;
-  } else box.replaceChildren(...kids, el("p", { cls: "note", text: "켜 둔 조건을 모두 만족하는 코인만 보여 줍니다. 상위는 24시간 거래대금 순서입니다. 300개까지는 보통 20~30초, 전체는 몇 분 걸릴 수 있습니다." }));
+  } else box.replaceChildren(...kids, el("p", { cls: "note", text: sc.v === "us" ? "켜 둔 조건을 모두 만족하는 주식만 보여 줍니다. 상위는 시가총액 순서이고, 정규장 시세로 계산합니다." : "켜 둔 조건을 모두 만족하는 코인만 보여 줍니다. 상위는 24시간 거래대금 순서입니다. 300개까지는 보통 20~30초, 전체는 몇 분 걸릴 수 있습니다." }));
 }
 function openScan(back) {
   scBack = back || null; const a = el("div"), b = el("div"); a.id = "scCond"; b.id = "scList";
