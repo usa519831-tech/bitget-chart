@@ -6,8 +6,9 @@ import { cors } from "./_common.js";
 const UA = { headers: { "User-Agent": "Mozilla/5.0" } };
 // 화면 봉 → [야후 봉, 받을 기간, 몇 개씩 묶을지]. 3일봉은 묶는 시작점이 차트와 같아야 해서 10년치를 받는다
 const TF = { "1m": ["1m", "1d"], "5m": ["5m", "5d"], "15m": ["15m", "1mo"], "30m": ["30m", "1mo"], "1H": ["60m", "3mo"], "3H": ["60m", "6mo", 3],
-             "4H": ["60m", "1y", 4], "1D": ["1d", "2y"], "3D": ["1d", "10y", 3], "1W": ["1wk", "5y"] };
+             "4H": ["60m", "1y", 4], "1D": ["1d", "2y"], "3D": ["1d", "10y", 3], "1W": ["1d", "5y", "w"] };
 const SEC = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600 };
+const week = day => Math.floor((day + 3) / 7);   // 월요일에 시작하는 주 번호
 const num = s => parseFloat(String(s ?? "").replace(/,/g, "")) || 0;
 
 async function list() {
@@ -35,7 +36,7 @@ async function bars(sym, tf) {
   (d.timestamp || []).forEach((t, i) => {
     if (q.close[i] == null || q.open[i] == null) return;
     const day = Math.floor((t + off) / 86400);
-    if (!n || !cur || cnt === n || (iv === "60m" && day !== cur.day)) { cur = { t, day, h: q.high[i], l: q.low[i], c: q.close[i] }; out.push(cur); cnt = 1; return; }
+    if (!n || !cur || cnt === n || (iv === "60m" && day !== cur.day) || (n === "w" && week(day) !== week(cur.day))) { cur = { t, day, h: q.high[i], l: q.low[i], c: q.close[i] }; out.push(cur); cnt = 1; return; }
     cur.h = Math.max(cur.h, q.high[i]); cur.l = Math.min(cur.l, q.low[i]); cur.c = q.close[i]; cnt++;
   });
   if (!out.length) return null;
@@ -43,7 +44,7 @@ async function bars(sym, tf) {
   const now = Date.now() / 1000, end = d.meta.currentTradingPeriod?.regular?.end || 0, last = out[out.length - 1];
   const today = now < end && last.day === Math.floor((end + off) / 86400);
   const friClose = (last.day - (last.day + 4) % 7 + 5) * 86400 + 16 * 3600 - off;   // 그 주 금요일 장 마감
-  const live = iv === "1wk" ? now < friClose : iv === "1d" ? today || (!!n && cnt < n) : today && now < last.t + SEC[iv] * (n || 1);
+  const live = n === "w" ? now < friClose : iv === "1d" ? today || (!!n && cnt < n) : today && now < last.t + SEC[iv] * (n || 1);
   const s = out.slice(-250), f = v => +v.toPrecision(8);
   return { t: s.map(x => x.t), h: s.map(x => f(x.h)), l: s.map(x => f(x.l)), c: s.map(x => f(x.c)), live };
 }
