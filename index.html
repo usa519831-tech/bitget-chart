@@ -60,6 +60,7 @@
           font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted); }
   .chip.on { border-color:var(--up); color:var(--up); }
   .chip.wait { border-color:#f0b90b; color:#f0b90b; }
+  .chip.off { border-color:var(--down); color:var(--down); }
   .toast.sell { border-color:var(--down); border-left-color:var(--down); }
   #alertBtn.on { border-color:var(--up); color:var(--up); }
   #toasts { position:fixed; right:14px; bottom:14px; z-index:10; display:flex; flex-direction:column; gap:8px;
@@ -165,6 +166,7 @@
   #atOhlc { font-size:11.5px; color:#a3a6af; margin-top:2px; white-space:nowrap; }
   #atSig { font-size:12px; color:var(--muted); margin-top:3px; }
   #atSig.on { color:var(--up); } #atSig.wait { color:#f0b90b; }
+  #atBtc { font-size:12px; margin-top:3px; } #atBtc.on { color:var(--up); } #atBtc.off { color:var(--down); }
   #atInd .row { display:flex; align-items:center; gap:10px; min-height:30px; font-size:14px; color:var(--text); }
   #atInd .row.off { color:#63666f; }
   #atInd button { pointer-events:auto; border:none; background:transparent; padding:3px 8px; color:inherit; }
@@ -299,6 +301,7 @@
   </span>
   <span class="chip" id="sigState" title="매수: 9,3,3 1차(일봉 %K 50 돌파)→2차(3일봉 %K 50 돌파) + RSI 50 위 / 매도: 일봉 5,3,3 %K 또는 RSI가 50 아래">신호 계산 중</span>
   <span class="chip" id="sigVals" title="진행 중인 봉 기준 실시간 값. 신호는 일봉 마감(한국시간 오전 1시) 종가로 확정">-</span>
+  <span class="chip" id="btcMa" hidden></span>
   <button id="hubBtn" title="비교, 바 리플레이, 차트 타입, 가격 알림, 기술적 요약 등">▦ 도구</button>
   <button id="layBtn" title="보조지표 창 켜고 끄기, 크기 초기화">▤ 창</button>
   <button id="cfgBtn" title="지표 설정 열기/닫기">⚙ 설정</button>
@@ -308,7 +311,7 @@
 <div id="favBar"></div>
 <div id="wrap">
   <div id="main"><div class="legend" id="legMain"></div><div class="paneBtns"><button id="fitBtn" title="가격축을 지금 종목에 맞게 자동으로 맞추고 최근 봉으로 이동">⤢ 자동</button><button id="tlBtn" title="추세선 긋기: 누른 뒤 차트에서 두 점을 차례로 누르세요 (Esc 취소)">╱ 추세선</button><button id="tlMenuBtn" title="추세선 메뉴: 자동 추세선, 색, 지우기">▾</button><button id="ictCfgBtn" title="ICT 갭·불균형 설정">ICT ⚙</button></div>
-    <div id="appTop" class="appOnly"><div class="nm"><span id="atName"></span><i id="atDot"></i><button id="atVen"></button></div><div id="atPx"></div><div id="atOhlc" hidden></div><div id="atSig" hidden></div><div id="atInd"></div><button id="atFold"></button></div>
+    <div id="appTop" class="appOnly"><div class="nm"><span id="atName"></span><i id="atDot"></i><button id="atVen"></button></div><div id="atPx"></div><div id="atOhlc" hidden></div><div id="atSig" hidden></div><div id="atBtc" hidden></div><div id="atInd"></div><button id="atFold"></button></div>
     <button id="toHome" class="rb appOnly" title="관심목록으로" data-ic="down"></button><button id="undoBtn" class="rb appOnly" title="추세선 되돌리기" data-ic="undo" hidden></button>
     <div id="hint" hidden></div><div id="barLeft" hidden></div></div>
   <div id="sub" class="pane"><div class="legend" id="legSub"></div></div>
@@ -1546,7 +1549,7 @@ function drawAll() {
   kS.setData(stochCache.map(s => s.k == null ? { time: s.time } : { time: s.time, value: s.k }));
   dS.setData(stochCache.map(s => s.d == null ? { time: s.time } : { time: s.time, value: s.d }));
   candleS.setMarkers(crossMarkers());
-  drawIndicators(true); rsDraw(true); lmDraw(true); ictUpdate(); tlAutoUpdate(true);
+  drawIndicators(true); rsDraw(true); lmDraw(true); ictUpdate(); tlAutoUpdate(true); if (appReady) maDraw(true);
   header(); legend(); appDraw(true);
 }
 
@@ -1560,7 +1563,7 @@ function drawLast() {
   stochCache[stochCache.length - 1] = s;
   kS.update(s.k == null ? { time: s.time } : { time: s.time, value: s.k });
   dS.update(s.d == null ? { time: s.time } : { time: s.time, value: s.d });
-  drawIndicators(false); rsDraw(false); lmDraw(false); ictUpdate(); tlAutoUpdate(false);
+  drawIndicators(false); rsDraw(false); lmDraw(false); ictUpdate(); tlAutoUpdate(false); if (appReady) maDraw(false);
   header(); legend(); appDraw(false);
 }
 
@@ -1602,7 +1605,7 @@ function legend(t) {
   const [kp, ks, dp] = params();
   document.getElementById("legMain").innerHTML =
     `${esc(label())} · ${state.tf} &nbsp; 시 <span class="${cls}">${fmt(c.open)}</span> 고 <span class="${cls}">${fmt(c.high)}</span>
-     저 <span class="${cls}">${fmt(c.low)}</span> 종 <span class="${cls}">${fmt(c.close)}</span>`;
+     저 <span class="${cls}">${fmt(c.low)}</span> 종 <span class="${cls}">${fmt(c.close)}</span>${appReady ? maLegend(c.time) : ""}`;
   document.getElementById("legSub").innerHTML =
     `Stoch ${kp} ${ks} ${dp} &nbsp; <span style="color:var(--k)">${s.k?.toFixed(2) ?? "-"}</span> <span style="color:var(--d)">${s.d?.toFixed(2) ?? "-"}</span>`;
   const r = at(rsiCache, c.time) || {}, m = at(macdCache, c.time) || {};
@@ -1847,7 +1850,7 @@ async function start() {
   if (typeof renderFavs === "function") renderFavs();
   if (state.market === "stock") { await stockStart(); return; }
   if (await loadHistory() === "none" || gen !== state.gen) return;
-  state.ready = true; connect();
+  state.ready = true; connect(); maLoad(); if (!btcDays) maRefresh();
 }
 
 // ---------- 입력 ----------
@@ -1946,7 +1949,7 @@ async function stockStart() {
   const gen = state.gen;
   await stockLoad(true);
   if (gen !== state.gen) return;
-  state.ready = true;
+  state.ready = true; maLoad();
   const iv = YTF[state.tf][0];
   state.poll = setInterval(() => stockLoad(false), iv === "1m" || iv === "5m" ? 15000 : iv === "1d" || iv === "1wk" ? 60000 : 30000);
 }
@@ -2586,7 +2589,7 @@ document.getElementById("cfgBtn").onclick = () => document.querySelector("header
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
 const APP_STORE = "bg-app", PA_STORE = "bg-palerts", TPL_STORE = "bg-tpl";
-const APP_DEF = { type: "candle", black: true, grid: true, mark: true, vol: true, log: false, count: true, fold: true, tab: "all" };
+const APP_DEF = { type: "candle", black: true, grid: true, mark: true, vol: true, log: false, count: true, fold: true, tab: "all", ma50: true, ma100: true, maType: "EMA" };
 const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const saveJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 let appOpt = { ...APP_DEF, ...loadJson(APP_STORE, {}) };
@@ -2894,6 +2897,12 @@ function openHub() {
     el("div", { cls: "cards" }, card("fit", "자동 맞춤", later(() => autoFit(true))), card("share", "차트 공유", shareChart), card("phone", "홈 화면에 설치", openInstall))));
 }
 
+function maSet(k, v) { appOpt[k] = v; appSave(); if (!maDays) maLoad(); maDraw(true); legend(); }
+function maSel() {
+  const s = el("select"); s.setAttribute("aria-label", "평균선 방식");
+  [["EMA", "지수 (EMA)"], ["SMA", "단순 (SMA)"]].forEach(([v, t]) => { const o = el("option", { text: t }); o.value = v; s.append(o); });
+  s.value = appOpt.maType; s.onchange = () => { maSet("maType", s.value); btcDraw(); }; return s;
+}
 function openInd() {
   const eye = (on, f) => el("button", { cls: "i" + (on ? "" : " off"), icon: on ? "eye" : "eyeoff", title: on ? "숨기기" : "보이기", on: () => { f(!on); openIndKeep(); } });
   const set = f => el("button", { cls: "i", icon: "gear", title: "설정", on: () => { closeSheet(); f(); } });
@@ -2903,6 +2912,8 @@ function openInd() {
   openSheet("인디케이터", b => b.append(
     el("h3", { text: "가격 차트 위" }),
     line("거래량", "", eye(appOpt.vol, v => { appOpt.vol = v; appSave(); applyTheme(); })),
+    ...MAS.map(([id, n]) => line(n + "일선", `일봉 종가 ${n}일 평균 (어느 봉에서나)`, eye(appOpt[id], v => maSet(id, v)))),
+    line("평균선 방식", "증권사 앱의 이평선은 보통 단순입니다", maSel()),
     line("ICT 갭·불균형", "FVG, VI, GAP 박스", set($("ictCfgBtn").onclick), eye(ict.show, v => { ict.show = v; ictSave(); })),
     line("자동 추세선", "고점·저점 잇기", set(() => { buildTlMenu(); $("tlMenu").hidden = false; }), eye(tl.auto, v => { tl.auto = v; tlSave(); tlAutoUpdate(true); })),
     line("GC·DC 화살표", "과매도 골든크로스, 과매수 데드크로스", eye(appOpt.mark, v => { appOpt.mark = v; appSave(); candleS.setMarkers(crossMarkers()); })),
@@ -2991,7 +3002,7 @@ function openChartSet() {
 let tpls = loadJson(TPL_STORE, []);
 const PIDS = ["pk", "ps", "pd", "ri", "mf", "ms", "mg"];
 const TPL_BASE = { name: "기본", lay: { show: { sub: false, rsiPane: false, rsPane: true, macdPane: true, lmPane: true }, size: {} }, rs: RS_DEF, ict: ICT_DEF, lm: LM_DEF,
-  p: ["9", "3", "3", "14", "12", "26", "9"], opt: { type: "candle", vol: true, mark: true, log: false }, auto: true };
+  p: ["9", "3", "3", "14", "12", "26", "9"], opt: { type: "candle", vol: true, mark: true, log: false, ma50: true, ma100: true, maType: "EMA" }, auto: true };
 function tplApply(t) {
   lay = { show: { ...TPL_BASE.lay.show, ...t.lay?.show }, size: { ...t.lay?.size } }; laySave(); applyLayout();
   rs = { ...RS_DEF, ...t.rs }; saveJson(RS_STORE, rs); ict = { ...ICT_DEF, ...t.ict }; saveJson(ICT_STORE, ict);
@@ -3005,7 +3016,7 @@ function openTpl() {
     const inp = el("input"); inp.placeholder = "이름 (예: 단타용)"; inp.maxLength = 20;
     const save = () => {
       const name = inp.value.trim(); if (!name) { inp.focus(); return; }
-      const { type, vol, mark, log } = appOpt, t = { name, lay, rs, ict, lm, p: PIDS.map(id => $(id).value), opt: { type, vol, mark, log }, auto: tl.auto };
+      const { type, vol, mark, log, ma50, ma100, maType } = appOpt, t = { name, lay, rs, ict, lm, p: PIDS.map(id => $(id).value), opt: { type, vol, mark, log, ma50, ma100, maType }, auto: tl.auto };
       tpls = [...tpls.filter(x => x.name !== name), JSON.parse(JSON.stringify(t))]; saveJson(TPL_STORE, tpls); openTpl();
     };
     b.append(el("p", { cls: "note", text: "지금 켜 둔 지표, 설정값, 창 크기, 차트 타입을 이름 붙여 저장합니다. 이 기기에만 저장됩니다." }),
@@ -3032,7 +3043,7 @@ async function barsOf(f, tf) {   // 다른 종목의 봉 (화면 종목은 loadH
 }
 async function cmpSet(item) {
   cmp = item ? { item, bars: [] } : null; cmpS.setData([]); applyTheme(); cmpS.applyOptions({ visible: !!cmp, title: cmp ? favName(item) + favTag(item) : "" });
-  main.priceScale("right").applyOptions({ autoScale: true }); appTopDraw();
+  main.priceScale("right").applyOptions({ autoScale: true }); appTopDraw(); maDraw(true); legend();
   if (cmp) await cmpLoad();
 }
 async function cmpLoad() {
@@ -3449,12 +3460,13 @@ function appTopDraw() {
   else { const ab = q.pct == null ? null : q.px - q.px / (1 + q.pct / 100); px.className = (q.pct ?? 0) >= 0 ? "up" : "down";
     px.textContent = fmt(q.px) + (ab == null ? "" : `  ${ab >= 0 ? "+" : ""}${fmt(ab)} (${pctTxt(q.pct)})`); }
   $("atOhlc").hidden = !c; if (c) $("atOhlc").textContent = `시 ${fmt(c.open)} 고 ${fmt(c.high)} 저 ${fmt(c.low)} 종 ${fmt(c.close)}`;
-  const s = $("sigState"), sg = $("atSig"); sg.hidden = state.market !== "crypto" || !!rp; sg.textContent = s.textContent; sg.className = s.className.replace("chip", "").trim();
+  const s = $("sigState"), sg = $("atSig"); sg.hidden = state.market !== "crypto" || !!rp; sg.textContent = s.textContent; sg.className = s.className.replace("chip", "").trim(); if (rp) $("atBtc").hidden = true;
 }
 function appIndDraw() {
   const box = $("atInd"), row = (name, on, f) => el("div", { cls: "row" + (on ? "" : " off") }, name, el("button", { icon: on ? "eye" : "eyeoff", title: `${name} ${on ? "숨기기" : "보이기"}`, on: () => { f(!on); appIndDraw(); } }));
   $("atFold").innerHTML = ic(appOpt.fold ? "down" : "up"); $("atFold").title = appOpt.fold ? "지표 목록 펼치기" : "지표 목록 접기";
-  box.replaceChildren(...(appOpt.fold ? [] : [row("거래량", appOpt.vol, v => { appOpt.vol = v; appSave(); applyTheme(); }), row("ICT 갭·불균형", ict.show, v => { ict.show = v; ictSave(); }),
+  box.replaceChildren(...(appOpt.fold ? [] : [row("거래량", appOpt.vol, v => { appOpt.vol = v; appSave(); applyTheme(); }), ...MAS.map(([id, n, color], i) => {
+      const r = row(n + "일선", appOpt[id], v => maSet(id, v)), t = el("span", { text: maName(i, state.candles[state.candles.length - 1]?.time) }); t.dataset.ma = i; if (appOpt[id]) t.style.color = color; r.firstChild.replaceWith(t); return r; }), row("ICT 갭·불균형", ict.show, v => { ict.show = v; ictSave(); }),
     row("자동 추세선", tl.auto, v => { tl.auto = v; tlSave(); tlAutoUpdate(true); }), row("GC·DC 화살표", appOpt.mark, v => { appOpt.mark = v; appSave(); candleS.setMarkers(crossMarkers()); })]));
 }
 $("atFold").onclick = () => { appOpt.fold = !appOpt.fold; appSave(); appIndDraw(); };
@@ -3475,6 +3487,107 @@ function barLeft() {   // 봉 마감까지 남은 시간
 setInterval(barLeft, 1000);
 setInterval(() => { if (homeOpen() && !document.hidden) refreshFavQuotes(); }, 15000);
 
+// ---------- 50일선 · 100일선 ----------
+// 분·시간봉이나 주봉에서도 일봉 종가의 평균을 그린다. 봉마다 "그 전날까지 마감된 일봉 + 그 봉의 종가"로 계산해서
+// 그 시점에 실제로 보였던 값이 되고, 하루의 마지막 봉에서는 일봉 차트의 값과 같아진다.
+const MAS = [["ma50", 50, "#ffb300"], ["ma100", 100, "#ba68c8"]];
+let maDays = null, maPre = null, maVal = {};   // 화면 종목의 일봉, 미리 더해 둔 값, 봉마다의 선 값
+function maScale(f) {   // 짧은 봉에서 선이 아주 멀면 가격축에서 뺀다 (캔들이 납작하게 눌리지 않게)
+  const o = f(); if (!o?.priceRange || ["1D", "3D", "1W"].includes(state.tf)) return o;
+  const v = main.timeScale().getVisibleLogicalRange(), cs = v ? state.candles.slice(Math.max(0, Math.floor(v.from)), Math.max(0, Math.ceil(v.to) + 1)) : [];
+  if (!cs.length) return null;
+  const hi = Math.max(...cs.map(c => c.high)), lo = Math.min(...cs.map(c => c.low)), { minValue: a, maxValue: b } = o.priceRange;
+  return Math.max(b - hi, lo - a) <= (hi - lo) * 1.2 ? o : null;
+}
+const maS = MAS.map(([, n, color]) => main.addLineSeries({ color, lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false,
+  title: n + "일", autoscaleInfoProvider: maScale }));
+function maPrep(cl, n) {   // e[j]: 앞의 j일로 만든 평균, sum[j]: 앞의 j일 종가 합
+  const sum = [0], e = [null], k = 2 / (n + 1);
+  cl.forEach((c, i) => { sum.push(sum[i] + c); e.push(i + 1 < n ? null : i + 1 === n ? sum[n] / n : c * k + e[i] * (1 - k)); });
+  return { n, k, sum, e };
+}
+function maAt(p, j, close) {   // j: 이 봉보다 먼저 마감된 일봉 수
+  if (j < p.n - 1) return null;
+  if (appOpt.maType === "SMA" || j === p.n - 1) return (p.sum[j] - p.sum[j - p.n + 1] + close) / p.n;
+  return close * p.k + p.e[j] * (1 - p.k);
+}
+function maDraw(all) {
+  if (!appReady) return;
+  const cs = state.candles, N = cs.length, own = state.tf === "1D", on = !cmp;   // 비교 중에는 %축이라 뜻이 달라져서 숨긴다
+  MAS.forEach(([id], i) => maS[i].applyOptions({ visible: on && appOpt[id] }));
+  const days = own ? cs : maDays;
+  if (!N || !days || !days.length) { if (all) { maS.forEach(x => x.setData([])); maVal = {}; } return; }
+  if (all || !maPre || maPre.len !== days.length) maPre = { len: days.length, p: MAS.map(([, n]) => maPrep(days.map(d => d.close), n)) };
+  const st = state.market === "stock", sec = TF_SEC[state.tf], big = state.tf === "3D" || state.tf === "1W";
+  let from = all ? 0 : N - 1, j = 0;
+  const done = i => {   // i번째 봉이 끝날 때 이미 마감돼 있던 일봉 수 (days 는 시간 순서)
+    if (own) return i;
+    if (!st) { const end = cs[i].time + sec - 1; while (j < days.length && days[j].time + 86400 <= end) j++; return j; }
+    const lim = big ? (cs[i + 1]?._day ?? Infinity) : cs[i]._day;
+    while (j < days.length && days[j]._day < lim) j++;
+    return big ? j - 1 : j;
+  };
+  const rows = [];
+  for (let i = from; i < N; i++) { const d = done(i); rows.push(maPre.p.map(p => maAt(p, d, cs[i].close))); }
+  // 받아 둔 일봉보다 오래된 봉은 비워 둔다 (주식은 거래일 기준)
+  maS.forEach((x, m) => {
+    if (all) { x.applyOptions({ priceFormat: candleS.options().priceFormat }); x.setData(cs.map((c, i) => pt(c.time, rows[i][m]))); }
+    else x.update(pt(cs[N - 1].time, rows[0][m]));
+  });
+  if (all) maVal = {};
+  rows.forEach((r, i) => { maVal[cs[from + i].time] = r; });
+  document.querySelectorAll("[data-ma]").forEach(e => { e.textContent = maName(+e.dataset.ma, cs[N - 1].time); });
+}
+const maName = (i, t) => { const v = maVal[t]?.[i]; return `${MAS[i][1]}일선` + " " + fmt(v); };
+const maLegend = t => cmp ? "" : MAS.map(([id, , color], i) => appOpt[id] ? ` &nbsp;<span style="color:${color}">${maName(i, t)}</span>` : "").join("");
+function maMerge(old, add, key) { const m = new Map((old || []).map(b => [b[key], b])); add.forEach(b => m.set(b[key], b)); return [...m.values()].sort((a, b) => a.time - b.time); }
+async function maPages(sym, ex, pages) {   // 코인 일봉을 여러 쪽 받는다
+  const { v, rows } = await firstBars(sym, ex, "1D"), all = rows.slice(), top = Math.min(...rows.map(r => +r[0]));
+  const step = (BN[v] ? 1000 : 80) * 86400000, max = BN[v] ? Math.min(pages, 3) : pages;
+  for (let k = 0; k < max; k += 4) {
+    const ps = await Promise.all(Array.from({ length: Math.min(4, max - k) }, (_, i) => klines(v, sym, "1D", top - (k + i) * step).catch(() => null)));
+    ps.forEach(p => p && all.push(...p));
+    if (ps.every(p => p && !p.length)) break;
+  }
+  return maMerge(null, all.map(toCandle), "time");
+}
+async function maLoad() {   // 일봉 화면은 화면의 봉을 그대로 쓴다
+  const gen = state.gen, tf = state.tf; if (tf === "1D" || !MAS.some(([id]) => appOpt[id])) return;
+  try {
+    const d = state.market === "stock" ? (await yahoo("1d", YTF[tf === "1W" ? "1W" : "1D"][1])).bars
+      : await maPages(state.symbol, state.ex, tf === "3D" ? 32 : tf === "1W" ? 45 : 9);
+    if (gen !== state.gen) return;
+    maDays = d; maDraw(true); legend(tHover ?? undefined);
+  } catch (e) { console.warn("일봉 평균선 실패", e); }
+}
+let btcDays = null, maBusy = false, maTick = 0;
+async function maRefresh() {   // 1분마다 최근 일봉만 다시 받는다
+  if (maBusy || document.hidden) return; maBusy = true; maTick++;
+  const gen = state.gen;
+  try {
+    if (state.market === "crypto") {
+      btcDays = btcDays ? maMerge(btcDays, (await klines("bf", "BTCUSDT", "1D", null, 90)).map(toCandle), "time") : await maPages("BTCUSDT", "bf", 6);
+      btcDraw();
+    }
+    if (maDays && !rp && gen === state.gen && state.tf !== "1D" && (state.market === "crypto" || maTick % 10 === 0)) {
+      const st = state.market === "stock", add = st ? (await yahoo("1d", "1mo")).bars : (await klines(state.venue, state.symbol, "1D", null, 90)).map(toCandle);
+      if (gen === state.gen && maDays) { maDays = maMerge(maDays, add, st ? "_day" : "time"); maDraw(true); }
+    }
+  } catch (e) { console.warn("일봉 새로 받기 실패", e); }
+  finally { maBusy = false; }
+}
+function btcDraw() {   // 비트코인이 50일선·100일선 위인지 (비트겟 선물 일봉)
+  const a = $("btcMa"), b = $("atBtc"), show = state.market === "crypto" && btcDays?.length > 101;
+  a.hidden = !show; b.hidden = !show || !!rp; if (!show) return;
+  const cl = btcDays.map(d => d.close), now = Date.now() / 1000 + TZ, px = cl[cl.length - 1];
+  const n = btcDays.filter(d => d.time + 86400 <= now).length, live = n < cl.length;   // n: 마감된 일봉 수
+  const r = MAS.map(([, len]) => { const p = maPrep(cl, len), v = live ? maAt(p, n, px) : maAt(p, n - 1, px); return { len, pct: (px / v - 1) * 100, up: px >= v, closed: cl[n - 1] >= maAt(p, n - 1, cl[n - 1]) }; });
+  const t = "BTC " + r.map(x => `${x.len}일선 ${x.up ? "위" : "아래"} ${x.pct >= 0 ? "+" : ""}${x.pct.toFixed(1)}%${x.up !== x.closed ? "(마감 전)" : ""}`).join(" · ");
+  a.textContent = b.textContent = t; a.className = "chip " + (r[0].up ? "on" : "off"); b.className = r[0].up ? "on" : "off";
+  a.title = `비트코인 일봉이 평균선 위인지 봅니다. 색은 50일선 기준입니다.\n마지막으로 마감된 일봉: ${r.map(x => `${x.len}일선 ${x.closed ? "위" : "아래"}`).join(", ")}`;
+}
+setInterval(maRefresh, 60000);
+
 // ---------- 원래 차트 코드가 부르는 곳 ----------
 function appDraw(all) {
   if (!appReady) return;
@@ -3486,6 +3599,7 @@ function appStart() {   // 종목·봉이 바뀔 때
   state.gen = (state.gen || 0) + 1; state.ready = false; state.meta = null;
   if (!appReady) return;
   rpClear(); Object.values(altS).forEach(s => s.setData([])); cmpS.setData([]);
+  maDays = maPre = null; maVal = {}; maS.forEach(s => s.setData([])); btcDraw();
   if (pxLine) { candleS.removePriceLine(pxLine); pxLine = null; }
   if (cmp && favKey(cmp.item) === curKey()) cmpSet(null); else if (cmp) cmpLoad();
   paDraw(); undoTrack(true); appTopDraw();
@@ -3507,7 +3621,7 @@ appReady = true;
 }
 
 // 휴대폰은 화면이 꺼지거나 다른 앱으로 가면 타이머가 멈추므로, 돌아오면 바로 다시 확인한다
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkAlerts(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkAlerts(); maRefresh(); } });
 
 start();
 checkAlerts();
