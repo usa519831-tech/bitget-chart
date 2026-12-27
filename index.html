@@ -1850,7 +1850,7 @@ async function start() {
   if (typeof renderFavs === "function") renderFavs();
   if (state.market === "stock") { await stockStart(); return; }
   if (await loadHistory() === "none" || gen !== state.gen) return;
-  state.ready = true; connect(); maLoad(); if (!btcDays) maRefresh();
+  state.ready = true; connect(); await maLoad(); if (!btcDays && gen === state.gen) maRefresh();
 }
 
 // ---------- 입력 ----------
@@ -3515,14 +3515,18 @@ function maDraw(all) {
   if (!appReady) return;
   const cs = state.candles, N = cs.length, own = state.tf === "1D", on = !cmp;   // 비교 중에는 %축이라 뜻이 달라져서 숨긴다
   MAS.forEach(([id], i) => maS[i].applyOptions({ visible: on && appOpt[id] }));
-  const days = own ? cs : maDays;
+  const days = own ? (state.ready ? cs : null) : maDays;   // 일봉은 과거 봉을 다 받은 뒤부터 (덜 받은 봉으로는 값이 틀어진다)
   if (!N || !days || !days.length) { if (all) { maS.forEach(x => x.setData([])); maVal = {}; } return; }
   if (all || !maPre || maPre.len !== days.length) maPre = { len: days.length, p: MAS.map(([, n]) => maPrep(days.map(d => d.close), n)) };
   const st = state.market === "stock", sec = TF_SEC[state.tf], big = state.tf === "3D" || state.tf === "1W";
-  let from = all ? 0 : N - 1, j = 0;
+  const from = all ? 0 : N - 1, now = Date.now() / 1000 + TZ; let j = 0;
   const done = i => {   // i번째 봉이 끝날 때 이미 마감돼 있던 일봉 수 (days 는 시간 순서)
     if (own) return i;
-    if (!st) { const end = cs[i].time + sec - 1; while (j < days.length && days[j].time + 86400 <= end) j++; return j; }
+    if (!st) {   // 진행 중인 봉은 지금까지만 센다. 3일·주봉은 그 안의 마지막 일봉이 곧 그 봉의 종가다
+      const end = Math.min(cs[i].time + sec - 1, now), d = big ? 0 : 86400;
+      while (j < days.length && days[j].time + d <= end) j++;
+      return big ? j - 1 : j;
+    }
     const lim = big ? (cs[i + 1]?._day ?? Infinity) : cs[i]._day;
     while (j < days.length && days[j]._day < lim) j++;
     return big ? j - 1 : j;
@@ -3541,23 +3545,26 @@ function maDraw(all) {
 const maName = (i, t) => { const v = maVal[t]?.[i]; return `${MAS[i][1]}일선` + " " + fmt(v); };
 const maLegend = t => cmp ? "" : MAS.map(([id, , color], i) => appOpt[id] ? ` &nbsp;<span style="color:${color}">${maName(i, t)}</span>` : "").join("");
 function maMerge(old, add, key) { const m = new Map((old || []).map(b => [b[key], b])); add.forEach(b => m.set(b[key], b)); return [...m.values()].sort((a, b) => a.time - b.time); }
-async function maPages(sym, ex, pages) {   // 코인 일봉을 여러 쪽 받는다
+async function maPages(sym, ex, pages, part) {   // 코인 일봉을 여러 쪽 받는다. 차트 봉과 겹쳐 거래소가 막지 않게 두 쪽씩 천천히
   const { v, rows } = await firstBars(sym, ex, "1D"), all = rows.slice(), top = Math.min(...rows.map(r => +r[0]));
   const step = (BN[v] ? 1000 : 80) * 86400000, max = BN[v] ? Math.min(pages, 3) : pages;
-  for (let k = 0; k < max; k += 4) {
-    const ps = await Promise.all(Array.from({ length: Math.min(4, max - k) }, (_, i) => klines(v, sym, "1D", top - (k + i) * step).catch(() => null)));
-    ps.forEach(p => p && all.push(...p));
-    if (ps.every(p => p && !p.length)) break;
+  for (let k = 0; k < max; k += 2) {
+    if (k) await new Promise(r => setTimeout(r, 200));
+    const ps = await Promise.all(Array.from({ length: Math.min(2, max - k) }, (_, i) => klines(v, sym, "1D", top - (k + i) * step).catch(() => null)));
+    if (ps[0]) all.push(...ps[0]);
+    if (ps.some(p => !p)) break;   // 못 받은 쪽보다 오래된 봉은 쓰지 않는다. 중간이 비면 평균이 틀어진다
+    if (ps[1]) all.push(...ps[1]);
+    if (ps.every(p => !p.length)) break;
+    if (k === 8 && part) part(maMerge(null, all.map(toCandle), "time"));   // 최근 구간부터 먼저 보여 준다
   }
   return maMerge(null, all.map(toCandle), "time");
 }
 async function maLoad() {   // 일봉 화면은 화면의 봉을 그대로 쓴다
-  const gen = state.gen, tf = state.tf; if (tf === "1D" || !MAS.some(([id]) => appOpt[id])) return;
+  const gen = state.gen, tf = state.tf; if (tf === "1D") { maDraw(true); legend(); return; } if (!MAS.some(([id]) => appOpt[id])) return;
   try {
-    const d = state.market === "stock" ? (await yahoo("1d", YTF[tf === "1W" ? "1W" : "1D"][1])).bars
-      : await maPages(state.symbol, state.ex, tf === "3D" ? 32 : tf === "1W" ? 45 : 9);
-    if (gen !== state.gen) return;
-    maDays = d; maDraw(true); legend(tHover ?? undefined);
+    const show = d => { if (gen !== state.gen) return; maDays = d; maDraw(true); legend(tHover ?? undefined); };
+    show(state.market === "stock" ? (await yahoo("1d", YTF[tf === "1W" ? "1W" : "1D"][1])).bars
+      : await maPages(state.symbol, state.ex, tf === "3D" ? 32 : tf === "1W" ? 45 : 9, show));
   } catch (e) { console.warn("일봉 평균선 실패", e); }
 }
 let btcDays = null, maBusy = false, maTick = 0;
@@ -3566,6 +3573,7 @@ async function maRefresh() {   // 1분마다 최근 일봉만 다시 받는다
   const gen = state.gen;
   try {
     if (state.market === "crypto") {
+      if (!btcDays && curKey() === "crypto:BTCUSDT" && state.ready && !rp && state.venue === "bf") btcDays = state.tf === "1D" ? state.candles.slice() : maDays;   // 이미 받은 일봉이 있으면 그대로 쓴다
       btcDays = btcDays ? maMerge(btcDays, (await klines("bf", "BTCUSDT", "1D", null, 90)).map(toCandle), "time") : await maPages("BTCUSDT", "bf", 6);
       btcDraw();
     }
