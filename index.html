@@ -1415,14 +1415,17 @@ const PANES = [
   { chart: macdC, series: macdS, val: t => at(macdCache, t)?.macd },
   { chart: lmC, series: lmS, val: t => at(lmCache, t)?.close },
 ];
-let syncing = false;
+let syncing = false, hand = null;   // hand: 지금 손가락이나 마우스가 있는 창
 PANES.forEach(p => {
+  ["pointerdown", "pointermove", "touchstart"].forEach(k => p.chart.chartElement().addEventListener(k, () => { hand = p; }, { capture: true, passive: true }));
   p.chart.timeScale().subscribeVisibleLogicalRangeChange(r => {
     if (syncing || !r) return; syncing = true;
     PANES.forEach(o => o !== p && o.chart.timeScale().setVisibleLogicalRange(r));
     syncing = false;
   });
   p.chart.subscribeCrosshairMove(e => {
+    // 시세가 들어올 때마다 다른 창들도 이 신호를 보낸다. 그걸 따라가면 커서가 그 봉의 종가로 튀었다 돌아오므로, 만지고 있는 창의 신호만 쓴다
+    if (hand !== p) return;
     PANES.forEach(o => {
       if (o === p) return;
       const v = e.time != null ? o.val(e.time) : null;
@@ -1598,7 +1601,7 @@ function header() {
   document.title = `${fmt(c.close)} ${label()} · ${state.market === "stock" ? "주식" : VN[state.venue]}`;
 }
 
-function legend(t) {
+function legend(t = tHover) {   // 시세가 들어와도 커서가 가리키는 봉의 값을 그대로 보여 준다
   const c = (t && byTime(t)) || state.candles[state.candles.length - 1]; if (!c) return;
   const s = stochAt(c.time) || {};
   const cls = c.close >= c.open ? "up" : "down";
@@ -3208,7 +3211,7 @@ function openTech() {
 }
 
 // ---------- 조건 검색 (스크리너) ----------
-// 고른 시장의 코인·미국 주식마다 봉을 받아 스토캐스틱·RSI·Lance MACD·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 종목만 보여 준다.
+// 고른 시장의 코인·미국 주식마다 봉을 받아 스토캐스틱·RSI·50일선·100일선·Lance MACD·기술 등급을 계산하고, 켜 둔 조건을 모두 만족하는 종목만 보여 준다.
 const SC_STORE = "bg-scan", SC_OPS = [["lt", "아래"], ["gt", "위"], ["up", "위로 돌파"], ["dn", "아래로 돌파"]];
 const SC_TECH = [["b2", "강한 매수"], ["b1", "매수 이상"], ["n", "중립"], ["s1", "매도 이상"], ["s2", "강한 매도"]];
 // Lance MACD 조건: 신호(최근 n봉 안에 나왔는지) [이름, 직전 봉과 이 봉으로 판정], 상태(지금 봉) [이름, 판정], 값 비교
@@ -3219,9 +3222,15 @@ const SC_LMS = { b: ["침체권에서 상승 전환", (a, x) => x.b], s: ["과�
 const SC_LMT = { cu: ["상승 캔들", x => x.close > x.open], cd: ["하락 캔들", x => x.close < x.open], su: ["시그널선 위", x => x.sig != null && x.close > x.sig], sd: ["시그널선 아래", x => x.sig != null && x.close < x.sig],
   pu: ["0선 위", x => x.close > 0], pd: ["0선 아래", x => x.close < 0] };
 const SC_LMV = [["lt", "값이 ~보다 아래"], ["gt", "값이 ~보다 위"]];
+// 50일선·100일선 조건: [신호, 지금 상태]. mx 는 50일선과 100일선끼리 견준다
+const SC_MA = { ma50: ["50일선", 0], ma100: ["100일선", 1], mx: ["50·100일선", 2] };
+const SC_MAP = [{ up: "선 위로 돌파", dn: "선 아래로 이탈" }, { hi: "가격이 선 위", lo: "가격이 선 아래", near: "선 근처" }];
+const SC_MAX = [{ up: "골든크로스", dn: "데드크로스" }, { hi: "50일선이 100일선 위", lo: "50일선이 100일선 아래" }];
+const scMaNames = k => k === "mx" ? SC_MAX : SC_MAP;
 const SC_DEF = { v: "bf", tf: "1D", top: "300", bar: "now", sort: "vol", dir: -1, stoch: { on: true, k: 8, s: 3, d: 3, line: "k", op: "lt", x: 20 },
-  rsi: { on: false, n: 14, op: "lt", x: 30 }, chg: { on: false, op: "gt", x: 3 }, vol: { on: false, x: 100 }, tech: { on: false, x: "b1" }, lance: { on: false, w: "gu", n: 3, x: -100 } };
-const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech", "lance"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!SCV.includes(out.v)) out.v = "bf"; return out; })();
+  rsi: { on: false, n: 14, op: "lt", x: 30 }, chg: { on: false, op: "gt", x: 3 }, vol: { on: false, x: 100 }, tech: { on: false, x: "b1" }, lance: { on: false, w: "gu", n: 3, x: -100 },
+  ma50: { on: false, w: "hi", n: 3, x: 3 }, ma100: { on: false, w: "hi", n: 3, x: 3 }, mx: { on: false, w: "up", n: 5 } };
+const sc = (() => { const o = loadJson(SC_STORE, {}), out = { ...SC_DEF, ...o }; for (const k of ["stoch", "rsi", "chg", "vol", "tech", "lance", "ma50", "ma100", "mx"]) out[k] = { ...SC_DEF[k], ...o[k] }; if (!SCV.includes(out.v)) out.v = "bf"; return out; })();
 let scData = { key: "", t: 0, m: new Map() }, scJob = null, scOpen = true, scBack = null, scNext = 0;
 const scHits = { nf: [], ns: [] }, scCap = { nf: 1600, ns: 4000 };   // 바이낸스는 1분에 쓸 수 있는 양이 정해져 있어서 그 아래로 맞춘다
 const scSleep = ms => new Promise(f => setTimeout(f, ms)), scKey = () => sc.v + "|" + sc.tf;
@@ -3241,7 +3250,7 @@ async function scSlot(v, job) {   // 거래소가 막지 않는 속도로 하나
   const at = scNext = Math.max(Date.now(), scNext + (BN[v] ? 30 : 65)); await scSleep(at - Date.now());
 }
 async function scFetch(v, sym, tf, need, job) {
-  const src = srcTf(tf), n = AGG[tf]?.n || 1, lim = BN[v] ? (n > 1 ? 499 : 250) : 250 * n, m = new Map();
+  const src = srcTf(tf), n = AGG[tf]?.n || 1, lim = BN[v] ? (n > 1 || (tf === "1D" && scMaOn()) ? 499 : 250) : 250 * n, m = new Map();
   await scSlot(v, job); if (job.stop) return null;
   const rows = await klines(v, sym, src, 0, lim); rows.forEach(r => m.set(+r[0], r));
   let full = !!BN[v] && rows.length < lim;   // 상장 이후 봉을 전부 받았는지
@@ -3257,6 +3266,49 @@ async function scUs(syms, tf) {   // 미국 주식은 중계 서버가 20개씩 
   for (const y in j) { const b = j[y]; out.set(y, { cs: b.c.map((c, i) => ({ time: b.t[i] + TZ, open: b.o[i], high: b.h[i], low: b.l[i], close: c })), live: b.live, full: true, at: Date.now() }); }
   return out;
 }
+// ----- 50일선·100일선: 어느 봉으로 찾든 차트의 선과 같은 일봉으로 본다. 다른 조건에 맞은 종목만 일봉을 더 받는다
+const scDay = {}, scDays = v => scDay[v] || (scDay[v] = new Map());   // 시장 → 종목 → 일봉
+const scMaOn = () => sc.ma50.on || sc.ma100.on || sc.mx.on || sc.sort === "m50" || sc.sort === "m100";
+const scSma = () => appOpt.maType === "SMA";
+function scNeedD() {   // 필요한 일봉 수. 지수 평균은 봉이 넉넉해야 차트와 같은 값이 된다
+  const far = sc.ma100.on || sc.mx.on || sc.sort === "m100", n = Math.max(1, ...Object.keys(SC_MA).filter(k => sc[k].on && SC_MAP[0][sc[k].w]).map(k => sc[k].n));
+  return (scSma() ? (far ? 100 : 50) : far ? 430 : 250) + n + 1;
+}
+const scShort = (d, need) => !d || !(d.full || d.cs.length >= need);
+async function scDayFetch(v, sym, need, job) {
+  const old = scDays(v).get(sym), e = sc.tf === "1D" ? scData.m.get(sym) : null;
+  let r = e; if (!e || Date.now() - e.at > 60000 || (BN[v] && scShort(e, need))) r = await scFetch(v, sym, "1D", 0, job);
+  if (!r) return null; let { cs, full } = r;
+  if (old && cs.length && old.cs[old.cs.length - 1].time >= cs[0].time) { cs = old.cs.filter(c => c.time < cs[0].time).concat(cs); full = full || old.full; }
+  for (let i = 0; cs.length && !full && cs.length < need && i < 12; i++) {
+    await scSlot(v, job); if (job.stop) return null;
+    const add = toCandles(await klines(v, sym, "1D", (cs[0].time - TZ) * 1000), "1D").filter(c => c.time < cs[0].time); if (add.length) cs = add.concat(cs); else full = true;
+  }
+  return { cs, full, at: r.at };
+}
+async function scDayUs(syms) {   // 미국 주식은 2년치 종가를 한 번에
+  const j = await (await fetch(`${PROXY}/scan?bars=${syms.join()}&tf=1DC`)).json(), out = new Map();
+  if (j.error) throw new Error(j.error);
+  for (const y in j) out.set(y, { cs: j[y].c.map((c, i) => ({ time: j[y].t[i] + TZ, close: c })), live: j[y].live, full: true, at: Date.now() });
+  return out;
+}
+const scLive = (e, tf) => e.live ?? (e.cs.length > 0 && e.cs[e.cs.length - 1].time - TZ + TF_SEC[tf] > Date.now() / 1000);   // 마지막 봉이 진행 중인지
+function scMa(sym) {   // { z: 마지막 봉, px, ln: [50일선, 100일선] } 선은 봉 번호를 넣으면 그날 값
+  const e = scDays(sc.v).get(sym); if (!e) return null;
+  const sig = appOpt.maType + sc.bar; if (e.sig === sig) return e.val;
+  const px = e.cs.map(c => c.close); if (sc.bar === "closed" && scLive(e, "1D")) px.pop();
+  const ln = MAS.map(([, n], i) => { if (!e.full && px.length < (scSma() ? n : i ? 430 : 250)) return () => null; const p = maPrep(px, n); return j => j < 0 ? null : maAt(p, j, px[j]); });
+  e.sig = sig; return e.val = { z: px.length - 1, px, ln };
+}
+const scMaPct = (m, i) => { const a = m?.ln[i](m.z); return a == null ? null : (m.px[m.z] / a - 1) * 100; };
+function scMaHit(k, m) {   // 조건에 맞으면 며칠 전인지(지금 상태는 0), 아니면 -1
+  const { w, n, x } = sc[k], t = SC_MA[k][1]; if (!m) return -1;
+  const f = j => { const a = m.ln[t === 2 ? 1 : t](j), b = t === 2 ? m.ln[0](j) : m.px[j]; return a == null || b == null ? null : (b / a - 1) * 100; };   // 선에서 몇 % 떨어져 있는지
+  const now = f(m.z); if (now == null) return -1;
+  if (w === "hi" || w === "lo" || w === "near") return (w === "hi" ? now > 0 : w === "lo" ? now < 0 : Math.abs(now) <= x) ? 0 : -1;
+  for (let i = 0; i < n; i++) { const a = f(m.z - i - 1), b = f(m.z - i); if (a == null) break; if (w === "up" ? a <= 0 && b > 0 : a >= 0 && b < 0) return i; }
+  return -1;
+}
 function scPool() {   // 봉을 받기 전에 시세만으로 거를 수 있는 것
   const us = sc.v === "us", mine = us && sc.top === "fav" ? favs.filter(f => f.market === "stock" && f.stock.currency === "USD") : [];
   const list = us ? (sc.top !== "fav" ? usRows.slice(0, sc.top === "all" ? 1000 : +sc.top) : mine.map(f => { const t = usRows.find(x => x.symbol === f.stock.y), q = favQuotes[favKey(f)];
@@ -3267,7 +3319,7 @@ function scPool() {   // 봉을 받기 전에 시세만으로 거를 수 있는 
 }
 function scCalc(e) {   // 한 코인의 지표 값. 설정이 그대로면 다시 계산하지 않는다
   const { k, s, d } = sc.stoch, sig = [k, s, d, sc.rsi.n, sc.bar, lm.src, lm.fast, lm.slow, lm.sigSrc, lm.sigLen, lm.revt].join(); if (e.sig === sig) return e.val;
-  let cs = e.cs; const left = e.live ?? (cs.length && cs[cs.length - 1].time - TZ + TF_SEC[sc.tf] > Date.now() / 1000); if (sc.bar === "closed" && left) cs = cs.slice(0, -1);
+  let cs = e.cs; if (sc.bar === "closed" && scLive(e, sc.tf)) cs = cs.slice(0, -1);
   const n = cs.length - 1, val = { cs, n }, deep = b => e.full || cs.length >= b;
   if (n >= k) {
     const from = Math.max(0, n - k - s - d - 2), raw = [];
@@ -3287,19 +3339,26 @@ function scLance(v) {   // 조건에 맞으면 몇 봉 전인지(상태·값 비
   for (let i = 0; i < n && z - i >= 1; i++) { const a = o[z - i - 1], b = o[z - i]; if (a.close == null) break; if (SC_LMS[w][1](a, b)) return i; }
   return -1;
 }
+function scBase(t) {   // 50일선·100일선을 뺀 나머지 조건
+  const { stoch: a, rsi: b, tech: c } = sc, e = scData.m.get(t.symbol); if (!e) return null;
+  const v = scCalc(e);
+  if (a.on && !scHit(a.op, a.x, v[a.line], v[a.line + "p"])) return null;
+  if (b.on && !scHit(b.op, b.x, v.r, v.rp)) return null;
+  if (c.on) { const s = v.score?.(); if (s == null || !(c.x === "b2" ? s > .5 : c.x === "b1" ? s > .1 : c.x === "n" ? Math.abs(s) <= .1 : c.x === "s1" ? s < -.1 : s < -.5)) return null; }
+  const ago = sc.lance.on ? scLance(v) : -1; return sc.lance.on && ago < 0 ? null : { t, v, ago };
+}
 function scRows() {
   if (scData.key !== scKey()) return [];
-  const { stoch: a, rsi: b, tech: c } = sc, out = [];
+  const out = [], use = scMaOn(), need = use ? scNeedD() : 0, ks = Object.keys(SC_MA).filter(k => sc[k].on); out.miss = 0;   // miss: 일봉을 아직 덜 받은 종목 수
   for (const t of scPool()) {
-    const e = scData.m.get(t.symbol); if (!e) continue;
-    const v = scCalc(e);
-    if (a.on && !scHit(a.op, a.x, v[a.line], v[a.line + "p"])) continue;
-    if (b.on && !scHit(b.op, b.x, v.r, v.rp)) continue;
-    if (c.on) { const s = v.score?.(); if (s == null || !(c.x === "b2" ? s > .5 : c.x === "b1" ? s > .1 : c.x === "n" ? Math.abs(s) <= .1 : c.x === "s1" ? s < -.1 : s < -.5)) continue; }
-    const ago = sc.lance.on ? scLance(v) : -1; if (sc.lance.on && ago < 0) continue;
-    out.push({ t, v, ago });
+    const r = scBase(t); if (!r) continue;
+    if (use) {
+      if (scShort(scDays(sc.v).get(t.symbol), need)) { out.miss++; if (ks.length) continue; }
+      r.m = scMa(t.symbol); r.mAgo = {}; if (ks.some(k => (r.mAgo[k] = scMaHit(k, r.m)) < 0)) continue;
+    }
+    out.push(r);
   }
-  const g = { vol: x => +x.t.usdtVolume, chg: x => +x.t.change24h, k: x => x.v.k ?? null, rsi: x => x.v.r ?? null, lm: x => scLm(x.v) }[sc.sort];
+  const g = { vol: x => +x.t.usdtVolume, chg: x => +x.t.change24h, k: x => x.v.k ?? null, rsi: x => x.v.r ?? null, lm: x => scLm(x.v), m50: x => scMaPct(x.m, 0), m100: x => scMaPct(x.m, 1) }[sc.sort];
   return out.sort((x, y) => { const p = g(x), q = g(y); return p == null ? 1 : q == null ? -1 : (p - q) * sc.dir; });
 }
 async function scRun() {
@@ -3310,34 +3369,43 @@ async function scRun() {
   const us = v === "us"; if (us) await loadUs(); else if (Date.now() - TKt[v] > 30000) await loadTk(v);
   if (job.stop) return;
   if (us ? !usT : !TKt[v]) { job.err = scName(v) + " 목록을 받지 못했습니다"; job.over = true; scDraw(); return; }
-  const todo = scPool().map(t => t.symbol).filter(s => { const e = data.m.get(s); return !e || Date.now() - e.at > 60000 || !(e.full || e.cs.length >= need); });
-  job.total = todo.length; let i = 0, row = 0;
-  const workUs = async () => {
-    while (!job.stop && i < todo.length) {
-      const part = todo.slice(i, i += 20);
-      try { const m = await scUs(part, tf); if (job.stop) return; m.forEach((e, k) => data.m.set(k, e)); job.fail += part.length - m.size; row = m.size ? 0 : row + 1; } catch { job.fail += part.length; row++; }
-      if (row >= 3) { job.stop = true; job.err = "주식 시세 서버가 응답하지 않아 멈췄습니다. 잠시 뒤에 다시 찾아 주세요"; }
-      job.done += part.length;
-    }
-  };
-  const work = async () => {
-    while (!job.stop && i < todo.length) {
-      const s = todo[i++];
-      try { const e = await scFetch(v, s, tf, need, job); if (e && !job.stop) data.m.set(s, e); row = 0; }
-      catch (e) {
-        if (e.code !== NO_SYMBOL) { job.fail++; row++; }
-        if (e.code === -1003 || row >= 12) { job.stop = true; job.err = "거래소가 요청을 막아 멈췄습니다. 1~2분 뒤에 다시 찾아 주세요"; }
+  const run = async (todo, m, one, many) => {   // todo 를 여럿이 나눠 받아 m 에 넣는다
+    job.done = 0; job.total = todo.length; let i = 0, row = 0;
+    const workUs = async () => {
+      while (!job.stop && i < todo.length) {
+        const part = todo.slice(i, i += 20);
+        try { const got = await many(part); if (job.stop) return; got.forEach((e, k) => m.set(k, e)); job.fail += part.length - got.size; row = got.size ? 0 : row + 1; } catch { job.fail += part.length; row++; }
+        if (row >= 3) { job.stop = true; job.err = "주식 시세 서버가 응답하지 않아 멈췄습니다. 잠시 뒤에 다시 찾아 주세요"; }
+        job.done += part.length;
       }
-      job.done++;
-    }
+    };
+    const work = async () => {
+      while (!job.stop && i < todo.length) {
+        const s = todo[i++];
+        try { const e = await one(s); if (e && !job.stop) m.set(s, e); row = 0; }
+        catch (e) {
+          if (e.code !== NO_SYMBOL) { job.fail++; row++; }
+          if (e.code === -1003 || row >= 12) { job.stop = true; job.err = "거래소가 요청을 막아 멈췄습니다. 1~2분 뒤에 다시 찾아 주세요"; }
+        }
+        job.done++;
+      }
+    };
+    await Promise.all(Array.from({ length: us ? 4 : 12 }, us ? workUs : work));
   };
+  const old = (e, n) => !e || Date.now() - e.at > 60000 || scShort(e, n);
   const tick = setInterval(() => scJob === job && scDraw(), 500);
-  await Promise.all(Array.from({ length: us ? 4 : 12 }, us ? workUs : work));
+  await run(scPool().map(t => t.symbol).filter(s => old(data.m.get(s), need)), data.m, s => scFetch(v, s, tf, need, job), p => scUs(p, tf));
+  if (!job.stop && scMaOn()) {
+    const n = scNeedD(), m = scDays(v); job.ma = true;
+    await run(scPool().filter(scBase).map(t => t.symbol).filter(s => old(m.get(s), n)), m, s => scDayFetch(v, s, n, job), scDayUs);
+  }
   clearInterval(tick); job.over = true; if (scJob === job) { data.t = Date.now(); scDraw(); }
 }
 function scText() {
   const op = (o, x) => ({ lt: `< ${x}`, gt: `> ${x}`, up: `${x} 위로 돌파`, dn: `${x} 아래로 돌파` })[o], { stoch: a, rsi: b, chg: c, vol: d, tech: e, lance: f } = sc;
-  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`,
+  const ma = Object.keys(SC_MA).filter(k => sc[k].on).map(k => { const o = sc[k], [g, h] = scMaNames(k), nm = k === "mx" ? "" : SC_MA[k][0] + " ";
+    return g[o.w] ? nm + g[o.w].replace("선 ", "") + (o.n > 1 ? ` (최근 ${o.n}일)` : "") : o.w === "near" ? `${nm}±${o.x}% 안` : nm + h[o.w].replace("가격이 선 ", ""); });
+  return [a.on && `스토캐스틱 ${a.k},${a.s},${a.d} %${a.line.toUpperCase()} ${op(a.op, a.x)}`, b.on && `RSI ${b.n} ${op(b.op, b.x)}`, ...ma,
     f.on && `Lance MACD ${SC_LMS[f.w] ? SC_LMS[f.w][0] + (f.n > 1 ? ` (최근 ${f.n}봉)` : "") : SC_LMT[f.w] ? SC_LMT[f.w][0] : op(f.w, f.x)}`, c.on && `${sc.v === "us" ? "전일 대비" : "24시간 등락"} ${op(c.op, c.x)}%`,
     d.on && `거래대금 ${nf(d.x, 0)}만 ${sc.v === "us" ? "달러" : "USDT"} 이상`, e.on && `기술 등급 ${SC_TECH.find(x => x[0] === e.x)?.[1]}`].filter(Boolean).join(" · ") || "조건 없음 (전부 보기)";
 }
@@ -3361,11 +3429,19 @@ function scBuild() {   // 조건 칸. 결과는 scDraw 가 따로 그려서 입�
   const names = o => Object.entries(o).map(([k, x]) => [k, x[0]]), lw = sel(f, "w", [["신호", names(SC_LMS)], ["지금 상태", names(SC_LMT)], ["값", SC_LMV]], "Lance MACD 조건");
   const ln = el("div", { cls: "set" }, "최근", num(f, "n", "최근 몇 봉", true, 1), "봉 안"), lx = el("div", { cls: "set" }, num(f, "x", "Lance MACD 기준값", false, -1000));
   const lsw = () => { ln.hidden = !SC_LMS[f.w]; lx.hidden = f.w !== "lt" && f.w !== "gt"; }, was = lw.onchange; lw.onchange = () => { if (lw.value === "gt" || lw.value === "lt") lx.firstChild.value = f.x = Math.abs(f.x) * (lw.value === "gt" ? 1 : -1); was(); lsw(); }; lsw();
+  const maCond = k => {   // 고른 조건에 따라 "최근 n일 안"이나 "±x% 안" 칸을 보여 준다
+    const o = sc[k], nm = SC_MA[k][0], [g, h] = scMaNames(k), w = sel(o, "w", [["신호", Object.entries(g)], ["지금 상태", Object.entries(h)]], nm + " 조건");
+    const n = el("div", { cls: "set" }, "최근", num(o, "n", nm + " 최근 며칠", true, 1), "일 안"), x = k === "mx" ? null : el("div", { cls: "set" }, "±", num(o, "x", nm + "과의 거리 %", false, 0), "% 안");
+    const show = () => { n.hidden = !g[o.w]; if (x) x.hidden = o.w !== "near"; }, was = w.onchange; w.onchange = () => { was(); show(); }; show();
+    return cond(k, nm, [w], x ? [n, x] : [n]);
+  };
   box.replaceChildren(tabs,
     el("div", { cls: "scSel" }, lab("봉", sel(sc, "tf", TFS.map(([k]) => [k, tfName(k)]), "봉")), lab("기준", sel(sc, "bar", [["now", "지금 봉"], ["closed", "마감 봉"]], "기준")),
       lab("찾을 범위", sel(sc, "top", [["100", "상위 100"], ["300", "상위 300"], ["all", us ? "상위 1000" : "전체"], ["fav", "관심목록"]], "찾을 범위"))),
     cond("stoch", "스토캐스틱", [num(a, "k", "%K 기간", true, 1), num(a, "s", "%K 평활", true, 1), num(a, "d", "%D 기간", true, 1)], [sel(a, "line", [["k", "%K"], ["d", "%D"]], "선"), sel(a, "op", SC_OPS, "비교"), num(a, "x", "스토캐스틱 기준값", false, 0)]),
     cond("rsi", "RSI", [num(b, "n", "RSI 기간", true, 2)], [sel(b, "op", SC_OPS, "비교"), num(b, "x", "RSI 기준값", false, 0)]),
+    ...Object.keys(SC_MA).map(maCond),
+    el("p", { cls: "note", text: `50일선·100일선은 위에서 고른 봉과 상관없이 일봉으로 계산합니다. 평균선 방식은 차트 설정(${scSma() ? "단순" : "지수"})을 따릅니다.` }),
     cond("lance", "Lance MACD", [lw], [ln, lx]),
     cond("chg", us ? "전일 대비 %" : "24시간 등락 %", [sel(c, "op", SC_OPS.slice(0, 2), "비교"), num(c, "x", "등락률", false, -100)]),
     cond("vol", us ? "하루 거래대금" : "24시간 거래대금", [num(d, "x", "거래대금", false, 0), us ? "만 달러 이상" : "만 USDT 이상"]),
@@ -3377,25 +3453,28 @@ function scDraw() {
   const box = $("scList"); if (!box) return;
   const j = scJob && !scJob.over ? scJob : null, has = scData.key === scKey() && (scData.t || j), rows = has ? scRows() : [];
   const kids = [];
-  if (j) kids.push(line(j.wait ? "요청 한도 때문에 잠시 기다리는 중" : "찾는 중", `${j.done} / ${j.total || "-"}개 확인 · ${rows.length}개 찾음`, el("button", { text: "멈추기", on: () => { j.stop = true; } })),
+  if (j) kids.push(line(j.wait ? "요청 한도 때문에 잠시 기다리는 중" : j.ma ? "50일선·100일선 확인하는 중" : "찾는 중", `${j.done} / ${j.total || "-"}개 확인 · ${rows.length}개 찾음`, el("button", { text: "멈추기", on: () => { j.stop = true; } })),
     (() => { const b = el("div", { cls: "scBar" }, el("i")); b.firstChild.style.width = (j.total ? j.done / j.total * 100 : 0) + "%"; return b; })());
   else if (has) {
     const cnt = scPool().filter(t => scData.m.has(t.symbol)).length;
     kids.push(line(`${rows.length}개 찾음`, `${cnt}개 가운데 · ${new Date(scData.t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })} 기준${scJob?.fail ? ` · ${scJob.fail}개는 못 받음` : ""}`, ...(scOpen ? [] : [el("button", { text: "다시 찾기", on: scRun })])));
   }
-  if (has && !j && !scJob?.err && [...scData.m.values()].some(e => !e.full && e.cs.length < scNeed())) kids.push(el("p", { cls: "note", text: "이 조건은 봉이 더 필요합니다. 찾기를 다시 눌러 주세요." }));
+  if (has && !j && !scJob?.err && (rows.miss > (scJob?.fail || 0) || [...scData.m.values()].some(e => !e.full && e.cs.length < scNeed()))) kids.push(el("p", { cls: "note", text: "이 조건은 봉이 더 필요합니다. 찾기를 다시 눌러 주세요." }));
   if (scJob?.err) kids.push(el("p", { cls: "note", text: scJob.err }));
   if (has) {
     const y = box.querySelector(".tabs")?.scrollLeft || 0;
-    const tabs = el("div", { cls: "tabs sm" }, ...[["vol", "거래대금"], ["chg", "등락률"], ["k", "%K"], ["rsi", "RSI"], ["lm", "Lance"]].map(([k, t]) => el("button", { cls: sc.sort === k ? "on" : "", text: t + (sc.sort === k ? (sc.dir < 0 ? " ↓" : " ↑") : ""), title: t + " 순서",
-      on: () => { if (sc.sort === k) sc.dir = -sc.dir; else { sc.sort = k; sc.dir = k === "vol" || k === "chg" ? -1 : 1; } saveJson(SC_STORE, sc); scDraw(); } })));
+    const tabs = el("div", { cls: "tabs sm" }, ...[["vol", "거래대금"], ["chg", "등락률"], ["k", "%K"], ["rsi", "RSI"], ["m50", "50일선"], ["m100", "100일선"], ["lm", "Lance"]].map(([k, t]) => el("button", { cls: sc.sort === k ? "on" : "", text: t + (sc.sort === k ? (sc.dir < 0 ? " ↓" : " ↑") : ""), title: t + " 순서",
+      on: () => { if (sc.sort === k) sc.dir = -sc.dir; else { sc.sort = k; sc.dir = k === "vol" || k === "chg" || k === "m50" || k === "m100" ? -1 : 1; } saveJson(SC_STORE, sc); scDraw(); } })));
     if (rows.length) kids.push(tabs);
     const f1 = x => x == null ? "-" : x.toFixed(1);
-    rows.slice(0, 200).forEach(({ t, v, ago }) => {
+    const maTxt = (m, k, d) => { const p = scMaPct(m, k), a = d?.[k ? "ma100" : "ma50"]; return p != null && `${MAS[k][1]}일선 ${p >= 0 ? "+" : ""}${p.toFixed(1)}%${a > 0 ? ` (${a}일 전)` : ""}`; };
+    const mxTxt = d => { const [g, h] = SC_MAX, w = sc.mx.w; return (g[w] || h[w]) + (d?.mx > 0 ? ` (${d.mx}일 전)` : ""); };
+    rows.slice(0, 200).forEach(({ t, v, ago, m, mAgo }) => {
       const f = rowItem(t, sc.v), on = favs.some(x => favKey(x) === favKey(f)), p = t.change24h * 100, s = v.score?.();
       const r = symRow(f, el("div", { cls: "end" }, el("div", { cls: "a", text: nf(+t.lastPr, tickQuote(t).dec) }), el("div", { cls: "b " + (p >= 0 ? "up" : "down"), text: pctTxt(p) })),
         () => { closeSheet(); if (favKey(f) !== curKey() || state.tf !== sc.tf || rp) { state.tf = sc.tf; pickItem(f); } goChart(); });
       r.querySelector(".mid .b").textContent = [   // 켜 둔 조건의 값을 앞에 쓴다
+        [sc.ma50.on, (sc.ma50.on || sc.sort === "m50") && maTxt(m, 0, mAgo)], [sc.ma100.on, (sc.ma100.on || sc.sort === "m100") && maTxt(m, 1, mAgo)], [sc.mx.on, sc.mx.on && mxTxt(mAgo)],
         [sc.lance.on, scLm(v) != null && `Lance ${f1(scLm(v))}${SC_LMS[sc.lance.w] && ago > 0 ? ` (${ago}봉 전)` : ""}`], [sc.stoch.on, `%K ${f1(v.k)} %D ${f1(v.d)}`], [sc.rsi.on, v.r != null && `RSI ${f1(v.r)}`],
         [sc.tech.on, s != null && techWord(s)]].filter(x => x[1]).sort((x, y) => y[0] - x[0]).map(x => x[1]).join(" · ");
       r.append(el("button", { cls: "act" + (on ? " on" : ""), icon: on ? "check" : "plus", title: on ? "관심목록에서 빼기" : "관심목록에 넣기", on: () => { toggleFavOf(f); scDraw(); } }));
@@ -3404,7 +3483,7 @@ function scDraw() {
     if (!rows.length && !j) kids.push(el("div", { cls: "none", text: "조건에 맞는 종목이 없습니다" }));
     if (rows.length > 200) kids.push(el("p", { cls: "note", text: "200개까지만 보여 줍니다. 조건을 더 좁혀 보세요" }));
     box.replaceChildren(...kids); if (rows.length) tabs.scrollLeft = y;
-  } else box.replaceChildren(...kids, el("p", { cls: "note", text: sc.v === "us" ? "켜 둔 조건을 모두 만족하는 주식만 보여 줍니다. 상위는 시가총액 순서이고, 정규장 시세로 계산합니다." : "켜 둔 조건을 모두 만족하는 코인만 보여 줍니다. 상위는 24시간 거래대금 순서입니다. 300개까지는 보통 20~30초, 전체는 몇 분 걸릴 수 있습니다." }));
+  } else box.replaceChildren(...kids, el("p", { cls: "note", text: sc.v === "us" ? "켜 둔 조건을 모두 만족하는 주식만 보여 줍니다. 상위는 시가총액 순서이고, 정규장 시세로 계산합니다." : "켜 둔 조건을 모두 만족하는 코인만 보여 줍니다. 상위는 24시간 거래대금 순서입니다. 300개까지는 보통 20~30초, 50일선·100일선 조건을 켜면 1~2분, 전체는 몇 분 걸릴 수 있습니다." }));
 }
 function openScan(back) {
   scBack = back || null; const a = el("div"), b = el("div"); a.id = "scCond"; b.id = "scList";
