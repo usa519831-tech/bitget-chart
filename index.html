@@ -1836,7 +1836,7 @@ async function start() {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   clearInterval(state.pingTimer); clearInterval(state.poll);
   appStart(); const gen = state.gen;
-  state.candles = []; state.rawMap = null; stochCache = []; state.chgPct = null; state.open24 = null;
+  state.candles = []; state.raw = null; state.rawMap = null; stochCache = []; state.chgPct = null; state.open24 = null;
   state.dec = state.market === "stock" && state.stock?.currency === "KRW" ? 0 : null;
   if (state.market === "stock") state.ex = undefined;
   state.venue = state.ex || venueOf[state.symbol] || "bf";
@@ -1879,6 +1879,8 @@ const YTF = { "1m": ["1m", "5d"], "5m": ["5m", "60d"], "15m": ["15m", "60d"], "3
               "1H": ["60m", "730d"], "3H": ["60m", "730d", 3], "4H": ["60m", "730d", 4], "1D": ["1d", "10y"], "3D": ["1d", "10y", 3], "1W": ["1d", "10y", "w"] };   // 야후에 주봉을 전체 기간으로 달라고 하면 1~3개월봉을 줘서, 일봉을 한 주씩 묶는다
 const YSHORT = { "1m": "1d", "5m": "5d", "15m": "5d", "30m": "5d", "60m": "5d", "1d": "5d", "1wk": "1mo" };
 
+const YSEC = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "60m": 3600 };
+
 const esc = t => String(t).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const label = () => state.market === "stock" && state.stock ? state.stock.name : state.symbol;
 
@@ -1888,9 +1890,18 @@ async function yahoo(interval, range, sym = state.symbol) {
   const j = await r.json();
   const res = j.chart?.result?.[0];
   if (!res) throw new Error(j.chart?.error?.description || "시세 없음");
-  const q = res.indicators.quote[0], off = res.meta.gmtoffset || 0, out = [];
-  (res.timestamp || []).forEach((t, i) => {
+  const q = res.indicators.quote[0], off = res.meta.gmtoffset || 0, out = [], open = res.meta.currentTradingPeriod?.regular?.start, S = YSEC[interval];
+  (res.timestamp || []).forEach((t, i, all) => {
+    // 미국은 장이 끝난 뒤 몇 시간 동안 그날 일봉의 종가가 비어 온다. 따로 온 마지막 가격으로 채운다
+    if (interval === "1d" && i === all.length - 1 && q.close[i] == null && q.open[i] != null && res.meta.regularMarketTime >= t && res.meta.regularMarketPrice > 0) {
+      const p = q.close[i] = res.meta.regularMarketPrice; q.high[i] = Math.max(q.high[i] ?? p, p, q.open[i]); q.low[i] = Math.min(q.low[i] ?? p, p, q.open[i]);
+    }
     if (q.close[i] == null || q.open[i] == null) return;
+    if (i === all.length - 1 && open) {   // 야후는 맨 끝에 봉 시작이 아닌 '지금 시각' 줄을 붙인다. 그 시각이 속한 봉에 합친다
+      if (S) t -= ((t - open) % S + S) % S; else if (interval === "1d" && t > open && t - open < 86400) t = open;
+      const p = out[out.length - 1];
+      if (p && p.time === t + TZ) { p.high = Math.max(p.high, q.high[i]); p.low = Math.min(p.low, q.low[i]); p.close = q.close[i]; p.volume = S ? p.volume + (q.volume[i] || 0) : Math.max(p.volume, q.volume[i] || 0); return; }
+    }
     out.push({ time: t + TZ, _day: Math.floor((t + off) / 86400), open: q.open[i], high: q.high[i],
                low: q.low[i], close: q.close[i], volume: q.volume[i] || 0 });
   });
@@ -1917,35 +1928,199 @@ function stockMeta(meta) {
 async function stockLoad(first) {
   const [iv, range, n] = YTF[state.tf], gen = state.gen;
   try {
-    let bars, meta;
-    if (first || n) {
-      ({ meta, bars } = await yahoo(iv, range));
-      if (n) bars = group(bars, n, iv === "60m");
-    } else {
-      ({ meta, bars } = await yahoo(iv, YSHORT[iv]));
-    }
+    const { meta, bars } = await yahoo(iv, first || n ? range : YSHORT[iv]);
     if (gen !== state.gen) return;   // 그사이 종목이나 봉을 바꿨으면 버린다
     stockMeta(meta);
-    if (first || n) {
-      const grew = bars.length !== state.candles.length || bars[0]?.time !== state.candles[0]?.time;
-      state.candles = bars;
-      if (first || grew) { drawAll(); if (first) main.timeScale().scrollToRealTime(); } else drawLast();
-    } else {
-      let added = false;
-      for (const b of bars) {
-        const last = state.candles[state.candles.length - 1];
-        if (!last || b.time > last.time) { state.candles.push(b); added = true; }
-        else { const i = state.candles.findIndex(c => c.time === b.time); if (i >= 0) state.candles[i] = b; }
-      }
-      added ? drawAll() : drawLast();
+    if (first || n) state.raw = bars;
+    else for (const b of bars) {
+      const r = state.raw, last = r[r.length - 1];
+      if (!last || b.time > last.time) r.push(b);
+      else { const i = r.findIndex(c => c.time === b.time); if (i >= 0) r[i] = b; }
     }
-    const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-    setStatus(`주식 · ${t} 갱신`, true);
+    stockShow(first); if (first) main.timeScale().scrollToRealTime();
+    stockStatus();
   } catch (e) {
     console.warn("주식 시세 실패", e);
-    setStatus(PROXY ? "주식 시세를 못 받음" : "주식 중계 서버 미설정", false);
+    if (!kisFresh()) setStatus(PROXY ? "주식 시세를 못 받음" : "주식 중계 서버 미설정", false);
   }
 }
+function stockStatus() {
+  const t = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  setStatus(kisLive() ? `실시간 · ${t}` : `주식 · ${t} 갱신`, true);
+}
+function stockShow(first) {   // 야후 봉(state.raw)에 한투 실시간을 얹어 화면 봉을 만든다
+  const [iv, , n] = YTF[state.tf], old = state.candles, q = kx.q; let bars = kisMerge(state.raw || []);
+  bars = n ? group(bars, n, iv === "60m") : bars.slice();
+  if (kisFresh()) {
+    state.chgPct = q.pct;
+    if (state.meta && q.h && kx.traded) Object.assign(state.meta, { regularMarketDayHigh: q.h, regularMarketDayLow: q.l, regularMarketVolume: q.v });
+  }
+  state.candles = bars; if (!bars.length) return;
+  let same = !first && old.length === bars.length && old[0].time === bars[0].time;
+  for (let i = Math.max(0, bars.length - 40); same && i < bars.length; i++) {
+    const a = old[i], b = bars[i];
+    same = a.time === b.time && (i === bars.length - 1 || (a.close === b.close && a.high === b.high && a.low === b.low && a.volume === b.volume));
+  }
+  same ? drawLast() : drawAll();
+}
+
+// ---------- 주식 실시간: 한국투자증권 모의투자 (api/kis.js) ----------
+// 약관상 본인만 볼 수 있어서 비밀번호를 넣은 기기에서만 쓴다. 끊기거나 비밀번호가 없으면 야후 시세를 그대로 쓴다.
+// 모의투자는 1초에 한 번만 물을 수 있어서 화면 종목은 2초마다, 관심 종목은 그 사이에 하나씩 돌아가며 받는다.
+const KIS_STORE = "bg-kis", kis = { key: "", err: "", msg: "", wait: 0, busy: false, ok: 0, turn: 0 };
+try { kis.key = localStorage.getItem(KIS_STORE) || ""; } catch {}
+let kx = {};   // 화면 종목: y, q 마지막 시세, at 받은 시각, mins 1분봉(시작 시각 → 봉), from 빠짐없이 받은 첫 분, traded 오늘 거래가 있었나, mt 분봉을 물은 시각
+const kisReset = y => { kx = { y, q: null, at: 0, mins: new Map(), from: Infinity, traded: false, mt: 0, vol: null, none: false }; };
+kisReset("");
+const isKr = y => /\.K[SQ]$/.test(y), KR_DAY = t => Math.floor((t + 32400) / 86400), KR_CLOSE = 55800;   // 15:30
+const NY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function kisOpen(y) {   // 지금 물어볼 시간인가 (국내는 야후가 20분 늦어서 마감 뒤에도 조금 더 받는다)
+  let wd, m;
+  if (isKr(y)) { const d = new Date(Date.now() + 32400000); wd = d.getUTCDay(); m = d.getUTCHours() * 60 + d.getUTCMinutes(); return wd > 0 && wd < 6 && m >= 540 && m < 955; }
+  const p = Object.fromEntries(NY.formatToParts(new Date()).map(x => [x.type, x.value])); m = p.hour * 60 + +p.minute;
+  return !/^S/.test(p.weekday) && m >= 570 && m < 960;
+}
+function kisFresh() {   // 받은 값이 아직 쓸 만한가. 국내 장이 끝난 뒤 받은 값은 그날 안에는 그대로 맞다
+  if (!kis.key || !kx.q || state.market !== "stock" || kx.y !== state.symbol) return false;
+  const now = Date.now() / 1000; if (now - kx.at < 60) return true;
+  return isKr(kx.y) && KR_DAY(now) === KR_DAY(kx.at) && (kx.at + 32400) % 86400 >= KR_CLOSE + 60;
+}
+const kisLive = () => kisFresh() && Date.now() / 1000 - kx.at < 60 && kisOpen(kx.y);
+function kisMerge(raw) {
+  const L = raw[raw.length - 1], M = state.meta || {}, kr = isKr(kx.y), ses = M.currentTradingPeriod?.regular, Y = M.regularMarketTime || 0;
+  if (!L || !kisFresh() || !kx.mins.size || !(kr ? kx.traded : ses && Y >= ses.start)) return raw;
+  const iv = YTF[state.tf][0], ms = [...kx.mins.entries()].sort((a, b) => a[0] - b[0]), q = kx.q;
+  const sum = l => ({ open: l[0][1].o, high: Math.max(...l.map(x => x[1].h)), low: Math.min(...l.map(x => x[1].l)), close: l[l.length - 1][1].c, volume: l.reduce((a, x) => a + x[1].v, 0) });
+  if (iv === "1d") {
+    const off = M.gmtoffset || 0, last = ms[ms.length - 1][0], day = Math.floor((last + off) / 86400), same = L._day === day;
+    if (kr) {
+      if (L._day > day || !q.o) return raw;
+      const bar = { time: same ? L.time : day * 86400 + TZ, _day: day, open: q.o, high: q.h, low: q.l, close: q.p, volume: q.v };   // 한국 9시 = UTC 0시
+      return same ? [...raw.slice(0, -1), bar] : [...raw, bar];
+    }
+    if (!same) return raw;
+    const a = sum(ms); return [...raw.slice(0, -1), { ...L, high: Math.max(L.high, a.high), low: Math.min(L.low, a.low), close: q.p }];
+  }
+  const S = YSEC[iv], org = kr ? 0 : ses.start, bk = new Map();
+  ms.forEach(m => { const b = m[0] - ((m[0] - org) % S + S) % S; bk.has(b) ? bk.get(b).push(m) : bk.set(b, [m]); });
+  const from = [...bk.keys()][0] + TZ; let i = raw.length; while (i > 0 && raw[i - 1].time >= from) i--;
+  const tail = new Map(raw.slice(i).map(c => [c.time, c]));
+  bk.forEach((l, b) => {
+    const y = tail.get(b + TZ), a = sum(l), _day = Math.floor((b + (M.gmtoffset || 0)) / 86400);
+    if (!y || (kr && b >= kx.from)) { tail.set(b + TZ, { time: b + TZ, _day, ...a }); return; }
+    const late = l.filter(m => m[0] + 60 > Y);   // 야후에 아직 없는 분
+    tail.set(b + TZ, { ...y, high: Math.max(y.high, a.high), low: Math.min(y.low, a.low), close: late.length ? a.close : y.close, volume: y.volume + (kr ? late.reduce((v, m) => v + m[1].v, 0) : 0) });
+  });
+  return [...raw.slice(0, i), ...[...tail.values()].sort((a, b) => a.time - b.time)];
+}
+function kisTick(r) {   // 화면 종목의 새 가격을 지금 1분봉에 넣는다
+  const kr = isKr(kx.y), t = r.t, d = (t + 32400) % 86400, ses = state.meta?.currentTradingPeriod?.regular, was = kx.q;
+  const grew = kx.vol == null || r.v > kx.vol || (was && was.p !== r.p), dv = kx.vol == null ? 0 : Math.max(0, r.v - kx.vol);
+  kx.q = r; kx.at = t; kx.vol = r.v;
+  if (kr ? !kx.traded || d < 32400 || !grew : !ses || t < ses.start || t >= ses.end) return;
+  const m = kr && d >= KR_CLOSE ? t - d + KR_CLOSE : Math.floor(t / 60) * 60, key = Math.floor(m / 60) * 60, b = kx.mins.get(key);
+  if (b) { b.h = Math.max(b.h, r.p); b.l = Math.min(b.l, r.p); b.c = r.p; b.v += dv; b.t = t; }
+  else if (!kr || d < KR_CLOSE) kx.mins.set(key, { o: r.p, h: r.p, l: r.p, c: r.p, v: dv, t });
+}
+function kisMins(r) {   // 최근 30분 1분봉. 지금 분만 그사이 받은 가격과 합친다
+  const n = r.bars.length; if (!n) return;
+  if (!kx.traded || r.bars[0][0] > Math.max(...kx.mins.keys()) + 120) { kx.mins.clear(); kx.from = r.bars[0][0]; }
+  kx.traded = true;
+  r.bars.forEach(([t, o, h, l, c, v], i) => {
+    const b = i === n - 1 && kx.mins.get(t);
+    kx.mins.set(t, b ? { o, h: Math.max(h, b.h), l: Math.min(l, b.l), c: b.t > r.t ? b.c : c, v: Math.max(v, b.v), t: b.t } : { o, h, l, c, v, t: r.t });
+  });
+}
+const kisItems = () => [...new Map([...favs, ...palerts.filter(a => !a.done).map(a => a.item)].filter(f => f.market === "stock").map(f => [f.stock.y, f.stock])).values()];
+const kisHint = m => /나스닥|NASDAQ/i.test(m) ? "NAS" : /아멕스|AMEX|AMS|ARCA/i.test(m) ? "AMS" : /뉴욕|NYSE/i.test(m) ? "NYS" : "";
+async function kisAsk(st, m, key = kis.key) {
+  let r, j;
+  try {   // text/plain 이라 브라우저가 미리 묻는 요청(OPTIONS)을 따로 보내지 않는다
+    r = await fetch(`${PROXY}/kis`, { method: "POST", headers: { "Content-Type": "text/plain" }, signal: AbortSignal.timeout?.(20000),
+      body: JSON.stringify({ k: key, s: st.y.replace(/\.K[SQ]$/, ""), x: kisHint(st.market || ""), ...(m ? { m: 1 } : {}) }) });
+    j = await r.json();
+  } catch { throw { code: "net" }; }
+  if (!r.ok || j.error) throw { code: j.error || "net", msg: j.msg };
+  return j;
+}
+function kisPick() {   // 다음에 물어볼 것 하나
+  const now = Date.now() / 1000, cur = state.market === "stock" && !rp && state.ready && state.raw?.length ? state.stock : null;
+  let chart = null, min = null;
+  if (cur) {
+    if (kx.y !== cur.y) kisReset(cur.y);
+    const open = kisOpen(cur.y); if (open && kx.q && now - kx.at > 90) kisReset(cur.y);   // 오래 쉬었으면 처음부터
+    const day = new Date(Date.now() + 32400000), wd = day.getUTCDay();
+    const once = isKr(cur.y) && !kx.q && wd > 0 && wd < 6 && day.getUTCHours() >= 15;   // 장이 끝난 뒤에 열면 한 번만
+    if (!kx.none && (open || once)) {
+      if (isKr(cur.y) && now - kx.mt >= 20 && (!kx.traded || YTF[state.tf][0] !== "1d") && (open || !kx.mt)) min = { st: cur, m: 1 };
+      if (!kx.q || now - kx.at >= 1.9) chart = { st: cur };
+      if (min && !kx.mt) return min;
+      if (chart && !kx.q) return chart;
+    }
+  }
+  const age = s => favQuotes["stock:" + s.y]?.kt || 0, fav = kisItems().filter(s => s.y !== cur?.y && kisOpen(s.y) && now - (kis["x" + s.y] || 0) > 600 && now - age(s) > 4).sort((a, b) => age(a) - age(b))[0];
+  const other = min || (fav && { st: fav, fav: true });
+  return kis.turn && other ? other : chart || (cur && kx.q && kisOpen(cur.y) && !other ? null : other);
+}
+async function kisLoop() {
+  if (!kis.key || !PROXY || !appReady || kis.busy || document.hidden || Date.now() < kis.wait) return;
+  const job = kisPick(); if (!job) return;
+  const { st, m, fav } = job, own = kx, gen = state.gen, key = kis.key; kis.busy = true; kis.turn = m || fav ? 0 : 1;
+  if (m) own.mt = Date.now() / 1000;
+  try {
+    const r = await kisAsk(st, m); if (key !== kis.key) return;
+    kis.err = kis.msg = ""; kis.ok = Date.now();
+    if (!m) kisQuote("stock:" + st.y, r, isKr(st.y) ? 0 : 2);
+    if (!fav && own === kx && gen === state.gen && !rp) { m ? kisMins(r) : kisTick(r); if (kx.q) { stockShow(); stockStatus(); } }
+  } catch (e) {
+    if (!e.code) { console.warn("실시간 처리 실패", e); kis.wait = Date.now() + 5000; return; }
+    if (e.code === "none") { if (fav) kis["x" + st.y] = Date.now() / 1000; else own.none = true; return; }
+    kis.err = e.code; kis.msg = e.msg || "";
+    kis.wait = Date.now() + ({ busy: 3, net: 10, upstream: 10, code: 600, locked: 900 }[e.code] || 60) * 1000;
+  } finally { kis.busy = false; if (shLive && $("shTitle").textContent === KIS_TITLE && !$("kisCode")) shLive(); }
+}
+function kisQuote(k, r, dec) {   // 관심목록은 그 줄의 숫자만 바꾼다 (목록을 다시 그리면 누르던 버튼이 사라진다)
+  const had = favQuotes[k], q = favQuotes[k] = { px: r.p, pct: r.pct, dec, kt: r.t };
+  for (const a of palerts) if (!a.done && a.k === k && k !== curKey()) paCheck(k, r.p);
+  document.querySelectorAll("#hmList .sr").forEach(row => { if (row.dataset.k === k && !hmEdit) row.querySelector(".end")?.replaceWith(quoteCells(q)); });
+  const b = [...document.querySelectorAll("#favBar .fav")].find(x => x.dataset.k === k); if (!b) return;
+  if (!had || !b.querySelector(".fp")) { renderFavs(); return; }
+  b.querySelector(".fp").textContent = nf(q.px, dec); const c = b.querySelector(".fc"); c.textContent = pctTxt(q.pct); c.className = "fc " + (q.pct >= 0 ? "up" : "down");
+}
+// 실시간이 잠깐 끊겨 20분 늦은 국내 시세로 돌아갔을 때, 이미 지난 가격으로 알림이 울리지 않게 한다
+const kisT0 = Date.now();
+const kisHold = k => !!kis.key && /^stock:.*\.K[SQ]$/.test(k) && kisOpen(k.slice(6)) && Date.now() < (kis.ok ? kis.ok + 1500000 : kisT0 + 60000) &&
+  !(k === curKey() ? kisFresh() : Date.now() / 1000 - (favQuotes[k]?.kt || 0) < 90);
+const KIS_TITLE = "주식 실시간";
+const kisWhy = (c, m) => ({ code: "비밀번호가 다릅니다", locked: "여러 번 틀려서 15분 동안 막혔습니다", setup: "서버에 아직 키가 없습니다" + (m ? ` (빠진 것: ${m})` : ""),
+  key: "한투가 앱키를 받아 주지 않았습니다" + (m ? `: ${m}` : ""), kis: "한투 응답: " + (m || "오류"), busy: "요청이 몰려서 잠시 쉬는 중입니다", none: "종목을 찾지 못했습니다" }[c] || "시세 서버에 연결하지 못했습니다");
+function openKis(back) {
+  openSheet(KIS_TITLE, b => {
+    if (kis.key) {
+      b.append(line("한국투자증권 모의투자", kis.err ? kisWhy(kis.err, kis.msg) : kis.ok ? "마지막으로 받은 시각 " + new Date(kis.ok).toLocaleTimeString("ko-KR", { hour12: false }) : "장이 열리면 받기 시작합니다", el("div", { cls: "v " + (kis.err ? "down" : "up"), text: kis.err ? "멈춤" : "연결됨" })),
+        el("div", { cls: "btnRow" }, el("button", { text: "이 기기에서 끊기", on: () => { kis.key = kis.err = ""; try { localStorage.removeItem(KIS_STORE); } catch {} kisReset(""); Object.values(favQuotes).forEach(q => { delete q.kt; }); if (state.market === "stock" && !rp) stockLoad(false); refreshFavQuotes(); shLive(); } })),
+        el("p", { cls: "note", text: "보고 있는 종목은 약 2초마다, 관심목록 주식은 하나씩 돌아가며 바뀝니다. 장이 닫혀 있거나 연결이 안 되면 기존 시세를 보여 줍니다." }));
+      return;
+    }
+    const i = el("input"), out = el("p", { cls: "note", text: "Vercel에 KIS_VIEW_CODE 로 넣은 비밀번호를 적으세요. 이 기기에 한 번만 넣으면 됩니다." });
+    i.type = "password"; i.id = "kisCode"; i.placeholder = "비밀번호"; i.autocomplete = "off"; i.setAttribute("aria-label", "주식 실시간 비밀번호");
+    const go = el("button", { cls: "main", text: "연결", on: async () => {
+      const c = i.value.trim().normalize("NFC"); if (c.length < 8) { out.textContent = "비밀번호는 8자 이상입니다"; return; }
+      if (!crypto.subtle) { out.textContent = "이 주소(http)에서는 쓸 수 없습니다. https 주소에서 해 주세요"; return; }
+      go.disabled = true; out.textContent = "확인하는 중";
+      const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("bitget-chart-kis:" + c)), key = [...new Uint8Array(h)].map(x => x.toString(16).padStart(2, "0")).join("");
+      try {
+        const r = await kisAsk({ y: "005930.KS" }, 0, key);
+        kis.key = key; kis.err = kis.msg = ""; kis.wait = 0; kis.ok = Date.now(); try { localStorage.setItem(KIS_STORE, key); } catch {}
+        kisReset(""); if ($("shTitle").textContent === KIS_TITLE && shLive) shLive(); toast(`<b>주식 실시간을 켰습니다</b><br>삼성전자 ${nf(r.p, 0)}원`);
+      } catch (e) { out.textContent = kisWhy(e.code, e.msg); }
+      go.disabled = false;
+    } });
+    i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); go.click(); } };
+    b.append(el("div", { cls: "btnRow" }, i, go), out, el("p", { cls: "note", text: "한투 시세는 약관상 본인만 볼 수 있어서 비밀번호로 잠가 두었습니다. 다른 사람에게 알려 주지 마세요. 넣지 않은 기기는 지금처럼 기존 시세를 봅니다." }));
+  }, { back, live: true });
+}
+setInterval(kisLoop, 250);
 
 async function stockStart() {
   setStatus("불러오는 중", false);
@@ -2410,7 +2585,7 @@ function renderFavs() {
   }
   favs.forEach(f => {
     const k = favKey(f), q = favQuotes[k];
-    const b = document.createElement("button"); b.type = "button"; b.className = "fav" + (k === curKey() ? " cur" : "");
+    const b = document.createElement("button"); b.type = "button"; b.dataset.k = k; b.className = "fav" + (k === curKey() ? " cur" : "");
     const nm = document.createElement("span"); nm.className = "fn"; nm.textContent = favName(f) + favTag(f);
     b.appendChild(nm);
     if (q) {
@@ -2492,11 +2667,12 @@ async function refreshFavQuotes() {
       favQuotes[favKey(f)] = { px, pct: +t.change24h * 100, dec: cryptoDec(px) };
     });
     if (PROXY) {
-      await Promise.all(stocks.map(async f => {
+      const live = f => Date.now() / 1000 - (favQuotes[favKey(f)]?.kt || 0) < 90;   // 한투에서 막 받은 종목은 건너뛴다
+      await Promise.all(stocks.filter(f => !live(f)).map(async f => {
         try {
           const j = await (await fetch(`${PROXY}/chart?symbol=${encodeURIComponent(f.stock.y)}&interval=1d&range=5d`)).json();
           const meta = j.chart.result[0].meta;
-          favQuotes[favKey(f)] = { px: meta.regularMarketPrice, pct: meta.regularMarketChangePercent ?? 0,
+          if (!live(f)) favQuotes[favKey(f)] = { px: meta.regularMarketPrice, pct: meta.regularMarketChangePercent ?? 0,
                                    dec: meta.currency === "KRW" ? 0 : 2 };
         } catch {}
       }));
@@ -2747,7 +2923,7 @@ function renderHome() {
   } else {
     const list = favs.filter(f => tab === "all" || f.market === tab);
     box.replaceChildren(...list.map(f => {
-      const r = symRow(f, hmEdit ? null : quoteCells(favQuotes[favKey(f)]), () => openItem(f));
+      const r = symRow(f, hmEdit ? null : quoteCells(favQuotes[favKey(f)]), () => openItem(f)); r.dataset.k = favKey(f);
       if (hmEdit) {
         const i = favs.indexOf(f), j = favs.indexOf(list[list.indexOf(f) - 1]);
         r.append(el("button", { cls: "act", icon: "up", title: "위로", off: j < 0, on: () => { [favs[i], favs[j]] = [favs[j], favs[i]]; favsChanged(); } }),
@@ -2855,7 +3031,7 @@ $("hmMenu").onclick = () => openSheet("메뉴", b => {
   b.append(el("div", { cls: "cards" },
     card("edit", "목록 편집", () => { if (appOpt.tab === "top") appOpt.tab = "all"; hmEdit = true; closeSheet(); renderHome(); }),
     card("cloud", syncId ? "동기화됨 (끊기)" : "기기 동기화", async () => { await linkSync(); closeSheet(); renderHome(); }),
-    card("bell", "알림", openAlerts), card("gear", "차트 세팅", openChartSet), card("scan", "조건 검색", () => openScan()), card("phone", "홈 화면에 설치", openInstall)),
+    card("bell", "알림", openAlerts), card("gear", "차트 세팅", openChartSet), card("scan", "조건 검색", () => openScan()), card("gauge", "주식 실시간", () => openKis()), card("phone", "홈 화면에 설치", openInstall)),
     el("p", { cls: "note", text: "휴대폰과 PC에서 같은 동기화 코드를 넣으면 관심목록과 그은 추세선이 같아집니다." }));
 });
 
@@ -2897,7 +3073,7 @@ function openHub() {
     el("h3", { text: "정보" }),
     el("div", { cls: "cards" }, card("info", "종목 정보", openInfo), card("gauge", "기술적 요약", openTech), card("scan", "조건 검색", () => openScan(openHub))),
     el("h3", { text: "더보기" }),
-    el("div", { cls: "cards" }, card("fit", "자동 맞춤", later(() => autoFit(true))), card("share", "차트 공유", shareChart), card("phone", "홈 화면에 설치", openInstall))));
+    el("div", { cls: "cards" }, card("fit", "자동 맞춤", later(() => autoFit(true))), card("share", "차트 공유", shareChart), card("gauge", "주식 실시간", () => openKis(openHub)), card("phone", "홈 화면에 설치", openInstall))));
 }
 
 function maSet(k, v) { appOpt[k] = v; appSave(); if (!maDays) maLoad(); maDraw(true); legend(); }
@@ -3112,7 +3288,7 @@ function paDraw() {
   paLines = palerts.filter(a => a.k === curKey() && !a.done).map(a => candleS.createPriceLine({ price: a.px, color: "#f0b90b", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.LargeDashed, axisLabelVisible: true, title: "알림" }));
 }
 function paCheck(k, px) {
-  if (rp || !(px > 0)) return;
+  if (rp || !(px > 0) || kisHold(k)) return;
   for (const a of palerts) {
     if (a.done || a.k !== k || (a.up ? px < a.px : px > a.px)) continue;
     a.done = Date.now(); paSave(); if (k === curKey()) paDraw();

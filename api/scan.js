@@ -34,6 +34,11 @@ async function bars(sym, tf) {
   if (!d) return null;
   const q = d.indicators.quote[0], off = d.meta.gmtoffset || 0, out = [];
   let cur = null, cnt = 0;
+  // 장이 끝난 뒤 몇 시간 동안 그날 일봉의 종가가 비어 온다. 차트처럼 따로 온 마지막 가격으로 채운다
+  const e = q.close.length - 1, mp = d.meta.regularMarketPrice;
+  if (iv === "1d" && e >= 0 && q.close[e] == null && q.open[e] != null && d.meta.regularMarketTime >= d.timestamp[e] && mp > 0) {
+    q.close[e] = mp; q.high[e] = Math.max(q.high[e] ?? mp, mp, q.open[e]); q.low[e] = Math.min(q.low[e] ?? mp, mp, q.open[e]);
+  }
   (d.timestamp || []).forEach((t, i) => {
     if (q.close[i] == null || q.open[i] == null) return;
     const day = Math.floor((t + off) / 86400);
